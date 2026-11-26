@@ -82,7 +82,7 @@ python3 "$skill_dir/scripts/watch.py" check
 - **普通维护提醒**。下次触发时间缺失或逾期、连续两次 heartbeat 失败，或至少两次成功且 90 分钟无新证据时，启用投递的巡查器在核实 daemon 正常、原会话空闲后发出提醒，并对同一事件去重。已绑定的目标还须核实为同一个 `active` goal。
 - **终态维护提醒**。heartbeat 记录丢失、自然到期或次数用尽时，只有已绑定并重新核实为同一个 `active` goal，且 daemon 正常、原会话空闲，才允许投递一次。无法证实原生目标归属及活动状态时，终态只留本地记录。仅标记为 `completed` 且无法归因到到期或次数上限的记录也只留本地。
 - **收到维护提醒**。识别以 `Rift unattended check:` 开头的巡查消息，先核对原会话台账、goal 与预算、任务范围和用户的停机决定，再在原会话汇报最后进展、阻塞和需要的用户决定。两种维护提醒都只触发查证和汇报。恢复工作、派发子会话、重建或延长 heartbeat 需依原授权和用户或宿主的恢复动作处理。
-- **Codex 套餐额度等待**。核实同一 goal 为 `usageLimited` / `usage_limited`，或 active goal 的本次 heartbeat 留下明确的 provider `usage_limit_reached` 错误时，保留原 goal 和 heartbeat。已启用恢复时，巡查器在登记里持久化 `quota_retry_at`。优先使用可核实的额度回补时间，无时间时约一小时重查。到点核对原目标、显式预算、heartbeat 授权期限、daemon 和原会话空闲且无待批，再尝试同一目标的 `/goal resume` 或唤醒原会话按台账继续。持续受限的原生目标进入下一次等待。同一次 heartbeat 失败最多触发一次继续。状态与回执看 `watch.py status`。普通 429、权限、支付错误及 `budgetLimited` / `budget_limited` 不触发套餐恢复。目标被暂停、阻塞、更换或完成，heartbeat 撤销、已到限或已离开登记时，不自动恢复。
+- **Codex 套餐额度等待**。核实同一 goal 为 `usageLimited` / `usage_limited`，或 active goal 的本次 heartbeat 留下明确的 provider `usage_limit_reached` 错误时，保留原 goal 和 heartbeat。巡查器在登记里持久化 `quota_retry_at`，优先采用可核实的回补时间，缺少时间时约一小时重查。到点重新核对原目标、显式预算、heartbeat 授权期限、daemon 和待审批状态。只有原会话为 `idle`，或套餐受限已核实且 Paseo 报 `error`，才会执行同一目标的 `/goal resume` 或唤醒原会话按台账继续。持续受限的原生目标每个等待窗口最多尝试一次。active goal 的同一条 heartbeat 失败仅在确定未启动投递时择期重试，回执不确定时保留记录供排查。状态与回执看 `watch.py status`。普通 429、权限、计费错误和显式预算耗尽均不触发恢复。目标暂停、阻塞、更换或完成，原会话归档或关闭，heartbeat 撤销、已到限或已离开登记时，停止自动恢复。
 
 有限等待期内及权限待处理时暂缓投递。heartbeat 已暂停或已撤销巡查登记时停止投递，已绑定 goal 停止或变化时停止向会话投递。用 `watch.py status` 查登记和提醒记录。Linux 可用 `journalctl --user -u rift-unattended.service` 查服务日志，Mac 可用 `install-launchagent.py --check` 查 LaunchAgent 的运行状态和最近退出码。
 

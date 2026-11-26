@@ -539,11 +539,7 @@ def schedule_status(agent, entry):
     return state, reason
 
 
-def provider_quota_error(error):
-    if not isinstance(error, str):
-        return None
-    if error.strip() == "usage_limit_reached":
-        return {}
+def provider_error_detail(error):
     # Paseo stores the provider error message. Accept a structured provider code,
     # including the explicit HTTP wrapper the Codex transport may prepend.
     prefix = "unexpected status 429 Too Many Requests: "
@@ -553,10 +549,35 @@ def provider_quota_error(error):
         else:
             payload = json.loads(error)
         detail = payload.get("error", payload)
-        codes = [detail[key] for key in ("code", "type") if detail.get(key) is not None]
     except (AttributeError, ValueError, TypeError):
         return None
+    return detail if isinstance(detail, dict) else None
+
+
+def provider_quota_error(error):
+    if not isinstance(error, str):
+        return None
+    if error.strip() == "usage_limit_reached":
+        return {}
+    detail = provider_error_detail(error)
+    if detail is None:
+        return None
+    codes = [detail[key] for key in ("code", "type") if detail.get(key) is not None]
     return detail if codes and all(code == "usage_limit_reached" for code in codes) else None
+
+
+def provider_billing_error(error):
+    if not isinstance(error, str):
+        return False
+    error = error.strip()
+    billing_codes = ("billing_hard_limit_reached", "payment_required", "subscription_past_due",
+                     "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
+                     "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached")
+    if (error.lower() == "payment required" or error in billing_codes
+            or error.startswith("unexpected status 402 Payment Required:")):
+        return True
+    detail = provider_error_detail(error)
+    return detail is not None and any(detail.get(key) in billing_codes for key in ("code", "type"))
 
 
 def provider_reset(detail, ended):
@@ -592,7 +613,10 @@ def quota_signal(entry, goal, schedule, state, clock):
         ended = timestamp(latest["endedAt"])
         baseline = timestamp(entry["progress_at"] or entry["enrolled_at"])
         if baseline <= ended <= clock:
-            detail = provider_quota_error(latest.get("error"))
+            error = latest.get("error")
+            if provider_billing_error(error):
+                return None
+            detail = provider_quota_error(error)
     reset = provider_reset(detail, ended) if detail is not None else None
     if goal == "usage_limited":
         return {"run": None, "reset": reset}
@@ -707,29 +731,39 @@ def recover_quota(registry, data, agent, entry, result):
     quota = entry.get("quota")
     if quota is None or (quota["run"] is None) != (signal["run"] is None):
         window = lookup_plan_window(entry["native_goal"])
+        window_state = window.get("state")
+        hard_limit = window_state == "hard_limit" or (
+            quota is not None and quota["delivery"] == "hard_limit" and window_state != "available"
+        )
         quota = entry["quota"] = {
             "run": signal["run"], "retry_at": quota_deadline(clock, window, signal["reset"]),
-            "attempted_at": None, "delivery": None,
+            "attempted_at": None, "delivery": "hard_limit" if hard_limit else None,
         }
-        audit(entry, "quota_waiting", "plan_quota")
+        audit(entry, "quota_hard_limit" if hard_limit else "quota_waiting", "plan_quota")
         registry.write(data)
-        result["quota_retry_at"] = quota["retry_at"]
         result.pop("quota_delivery", None)
+        quota_observation(result, entry, signal)
         return
     if quota["run"] != signal["run"]:
-        quota.update(run=signal["run"], attempted_at=None, delivery=None)
+        quota.update(run=signal["run"], attempted_at=None,
+                     delivery="hard_limit" if quota["delivery"] == "hard_limit" else None)
         registry.write(data)
         result.pop("quota_delivery", None)
     result["quota_retry_at"] = quota["retry_at"]
     if timestamp(quota["retry_at"]) > clock:
         return
     home = entry["home"]
-    if daemon_status(home) != "running" or agent_status(home, agent) != "idle":
+    # Both states require the same verified quota signal; ordinary alerts still
+    # require idle. Paseo reports provider quota failures as error on macOS.
+    if daemon_status(home) != "running" or agent_status(home, agent) not in ("idle", "error"):
         return
     window = lookup_plan_window(entry["native_goal"])
-    if window.get("state") in ("limited", "hard_limit"):
-        quota.update(retry_at=quota_deadline(clock, window, signal["reset"]), delivery=window["state"])
-        audit(entry, "quota_" + window["state"], "plan_quota")
+    window_state = window.get("state")
+    if window_state == "hard_limit" or (quota["delivery"] == "hard_limit" and window_state != "available"):
+        window_state = "hard_limit"
+    if window_state in ("limited", "hard_limit"):
+        quota.update(retry_at=quota_deadline(clock, window, signal["reset"]), delivery=window_state)
+        audit(entry, "quota_" + window_state, "plan_quota")
         registry.write(data)
         result.update(quota_retry_at=quota["retry_at"], quota_delivery=quota["delivery"])
         return
@@ -752,7 +786,7 @@ def recover_quota(registry, data, agent, entry, result):
     state, _, schedule = scan_schedule(agent, entry, final_clock)
     latest_goal = native_goal_status(agent, entry, budget=True)
     latest_signal = quota_signal(dict(entry, quota=claim), latest_goal, schedule, state, final_clock)
-    if (daemon != "running" or agent_state != "idle" or latest_goal != goal
+    if (daemon != "running" or agent_state not in ("idle", "error") or latest_goal != goal
             or latest_signal is None or latest_signal["run"] != signal["run"]
             or (latest_signal["reset"] is not None and latest_signal["reset"] > final_clock)):
         quota.update(claim)
@@ -764,6 +798,8 @@ def recover_quota(registry, data, agent, entry, result):
         )
         outcome = send_prompt(home, agent, prompt)
         quota["delivery"] = outcome
+        if outcome == "retry":
+            quota["attempted_at"] = None
     audit(entry, "quota_" + outcome, "plan_quota")
     registry.write(data)
     result.update(quota_retry_at=quota["retry_at"], quota_delivery=outcome)
