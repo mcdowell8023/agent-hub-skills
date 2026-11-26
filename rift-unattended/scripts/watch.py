@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import errno
 import fcntl
 import grp
@@ -11,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import pwd
 import re
 import sqlite3
@@ -24,6 +26,7 @@ HEARTBEAT_ID = re.compile(r"[0-9a-f]{8}")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
 STALE_AFTER = timedelta(minutes=90)
 RETRY_AFTER = timedelta(minutes=5)
+QUOTA_RETRY_AFTER = timedelta(hours=1)
 CLI_TIMEOUT = 8
 MAX_TRIES = 2
 AUDIT_LIMIT = 50
@@ -150,6 +153,14 @@ def validate_entry(agent, entry):
         raise ValueError("invalid registration history")
     validate_incident(entry["incident"], ALERTS)
     validate_incident(entry.get("terminal_incident"), TERMINAL_ALERTS)
+    quota = entry.get("quota")
+    if type(entry.get("recover_plan_quota", False)) is not bool:
+        raise ValueError("invalid quota recovery setting")
+    if quota is not None:
+        timestamp(quota["retry_at"])
+        optional_timestamp(quota["attempted_at"])
+        if quota["run"] is not None and not isinstance(quota["run"], str):
+            raise ValueError("invalid quota recovery run")
     binding = entry.get("native_goal")
     if binding is not None and (
         not matches(AGENT_ID, binding["thread"]) or not isinstance(binding["goal"], str)
@@ -317,6 +328,15 @@ def sqlite_home(overrides):
     env.update(overrides)
     codex_home = env["CODEX_HOME"] or str(Path(env["HOME"] or Path.home()) / ".codex")
     home = Path(env["CODEX_SQLITE_HOME"] or codex_home)
+    if platform.system() == "Darwin" and home.is_absolute():
+        # Darwin exposes root-owned aliases for its temporary directories.
+        for name in ("/var", "/tmp"):
+            alias = Path(name)
+            if alias in home.parents and alias.is_symlink() and alias.lstat().st_uid == 0:
+                canonical = Path("/private" + name)
+                if alias.resolve(strict=True) == canonical:
+                    home = canonical / home.relative_to(alias)
+                break
     if not home.is_absolute() or home.resolve(strict=True) != home:
         raise ValueError("unverified SQLite home")
     return home
@@ -339,7 +359,7 @@ def verify_sqlite_home(home):
         raise ValueError("untrusted SQLite home group")
 
 
-def read_goal(home, thread):
+def read_goal(home, thread, *, budget=False):
     verify_sqlite_home(home)
     database = home / "goals_1.sqlite"
     with open_owned(database, forbidden_bits=0o022) as fd:
@@ -353,9 +373,8 @@ def read_goal(home, thread):
     conn = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
         conn.execute("PRAGMA query_only = ON")
-        rows = conn.execute(
-            "SELECT goal_id, status FROM thread_goals WHERE thread_id = ?", (thread,),
-        ).fetchmany(2)
+        fields = "goal_id, status, token_budget, tokens_used" if budget else "goal_id, status"
+        rows = conn.execute(f"SELECT {fields} FROM thread_goals WHERE thread_id = ?", (thread,)).fetchmany(2)
     finally:
         conn.close()
     if len(rows) != 1 or not isinstance(rows[0][0], str) or not rows[0][0]:
@@ -373,7 +392,7 @@ def bind_native_goal(home, agent):
     return {"thread": thread, "goal": goal, "sqlite_home": str(database_home), "launch_env": overrides}
 
 
-def native_goal_status(agent, entry):
+def native_goal_status(agent, entry, *, budget=False):
     binding = entry.get("native_goal")
     if binding is None:
         return "unbound"
@@ -381,11 +400,21 @@ def native_goal_status(agent, entry):
         thread, overrides = native_identity(entry["home"], agent)
         if thread != binding["thread"] or overrides != binding["launch_env"]:
             return "changed"
-        goal, state = read_goal(Path(binding["sqlite_home"]), thread)
+        goal, state, *limits = read_goal(Path(binding["sqlite_home"]), thread, budget=budget)
     except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
         return "unknown"
     if goal != binding["goal"]:
         return "changed"
+    if state in ("budgetLimited", "budget_limited"):
+        return "budget_limited"
+    if limits:
+        token_budget, tokens_used = limits
+        if type(tokens_used) is not int or (token_budget is not None and type(token_budget) is not int):
+            return "unknown"
+        if token_budget is not None and tokens_used >= token_budget:
+            return "budget_limited"
+    if state in ("usageLimited", "usage_limited"):
+        return "usage_limited"
     return "active" if state == "active" else "inactive"
 
 
@@ -494,28 +523,115 @@ def agent_status(home, agent):
     return "unknown"
 
 
-def schedule_status(agent, entry):
+def scan_schedule(agent, entry, clock):
     try:
         schedule = owned_schedule(entry["home"], entry["heartbeat"], agent)
-        return heartbeat_condition(schedule, entry, now())
+        state, reason = heartbeat_condition(schedule, entry, clock)
+        return state, reason, schedule
     except FileNotFoundError:
-        return "alert", "heartbeat_missing"
+        return "alert", "heartbeat_missing", None
     except (OSError, ValueError, TypeError, KeyError):
-        return "unknown", "heartbeat_unverified"
+        return "unknown", "heartbeat_unverified", None
+
+
+def schedule_status(agent, entry):
+    state, reason, _ = scan_schedule(agent, entry, now())
+    return state, reason
+
+
+def provider_quota_error(error):
+    if not isinstance(error, str):
+        return None
+    if error.strip() == "usage_limit_reached":
+        return {}
+    # Paseo stores the provider error message. Accept a structured provider code,
+    # including the explicit HTTP wrapper the Codex transport may prepend.
+    prefix = "unexpected status 429 Too Many Requests: "
+    try:
+        if error.startswith(prefix):
+            payload, _ = json.JSONDecoder().raw_decode(error[len(prefix):].lstrip())
+        else:
+            payload = json.loads(error)
+        detail = payload.get("error", payload)
+        codes = [detail[key] for key in ("code", "type") if detail.get(key) is not None]
+    except (AttributeError, ValueError, TypeError):
+        return None
+    return detail if codes and all(code == "usage_limit_reached" for code in codes) else None
+
+
+def provider_reset(detail, ended):
+    value = detail.get("resetsAt", detail.get("resets_at"))
+    try:
+        if type(value) in (int, float):
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        if isinstance(value, str):
+            return timestamp(value)
+        retry = detail.get("retry_after", detail.get("Retry-After"))
+        if type(retry) is int or (isinstance(retry, str) and retry.isascii() and retry.isdecimal()):
+            return ended + timedelta(seconds=int(retry))
+        if isinstance(retry, str):
+            reset = parsedate_to_datetime(retry)
+            return reset.astimezone(timezone.utc) if reset.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def quota_signal(entry, goal, schedule, state, clock):
+    if (not entry.get("recover_plan_quota") or goal not in ("active", "usage_limited")
+            or schedule is None or state not in ("ok", "alert")):
+        return None
+    next_run = optional_timestamp(schedule.get("nextRunAt"))
+    expires = optional_timestamp(schedule["expiresAt"])
+    if next_run is None or (expires is not None and next_run >= expires):
+        return None
+    runs = schedule["runs"]
+    latest = runs[-1] if runs else None
+    detail = None
+    if latest is not None and latest["status"] == "failed":
+        ended = timestamp(latest["endedAt"])
+        baseline = timestamp(entry["progress_at"] or entry["enrolled_at"])
+        if baseline <= ended <= clock:
+            detail = provider_quota_error(latest.get("error"))
+    reset = provider_reset(detail, ended) if detail is not None else None
+    if goal == "usage_limited":
+        return {"run": None, "reset": reset}
+    if detail is None:
+        return None
+    quota = entry.get("quota")
+    run = latest["id"]
+    if quota and quota["run"] == run and quota["attempted_at"] is not None:
+        return None
+    return {"run": run, "reset": reset}
+
+
+def quota_observation(result, entry, signal):
+    quota = entry.get("quota")
+    result.update(status="waiting", reason="plan_quota", quota_run=signal["run"])
+    if quota is not None:
+        result["quota_retry_at"] = quota["retry_at"]
+        if quota.get("delivery") is not None:
+            result["quota_delivery"] = quota["delivery"]
+    return result
 
 
 def observe(agent, entry):
     home = entry["home"]
-    state, reason = schedule_status(agent, entry)
+    clock = now()
+    state, reason, schedule = scan_schedule(agent, entry, clock)
     result = {"agent": agent, "heartbeat": entry["heartbeat"], "status": state, "reason": reason}
+    result["recover_plan_quota"] = entry.get("recover_plan_quota", False)
     terminal = reason in TERMINAL_ALERTS
     if state == "unknown" or (state == "inactive" and not terminal):
         return result
     wait_until = optional_timestamp(entry["wait_until"])
-    if wait_until is not None and wait_until > now():
+    if wait_until is not None and wait_until > clock:
         return dict(result, status="waiting", reason="bounded_wait", wait_until=entry["wait_until"])
-    goal = native_goal_status(agent, entry)
+    goal = native_goal_status(agent, entry, budget=result["recover_plan_quota"])
     result["native_goal"] = goal
+    signal = quota_signal(entry, goal, schedule, state, clock)
+    if signal is not None:
+        return quota_observation(result, entry, signal)
     if terminal and goal != "active":
         return result
     if goal not in ("active", "unbound"):
@@ -545,6 +661,10 @@ def send_alert(home, agent, reason):
         "Report the last progress, blockers, and any action needed from the user. "
         "Report only. Do not restart work, extend or recreate the heartbeat, or delegate."
     )
+    return send_prompt(home, agent, message)
+
+
+def send_prompt(home, agent, message):
     try:
         receipt = paseo(home, "send", "--no-wait", "--behavior", "steer", agent, message)
     except OSError as error:
@@ -559,8 +679,107 @@ def send_alert(home, agent, reason):
     return "uncertain"
 
 
+def lookup_plan_window(binding):
+    # The lookup is optional. A confirmed native quota condition has a timed fallback.
+    try:
+        from plan_window import lookup_plan_window as lookup
+    except ImportError:
+        return {"state": "unknown", "reset_at": None}
+    return lookup(binding)
+
+
+def quota_deadline(clock, window, provider_deadline):
+    try:
+        reset = optional_timestamp(window.get("reset_at"))
+    except ValueError:
+        reset = None
+    candidates = [deadline for deadline in (reset, provider_deadline) if deadline is not None and deadline > clock]
+    return max(candidates, default=clock + QUOTA_RETRY_AFTER).isoformat()
+
+
+def recover_quota(registry, data, agent, entry, result):
+    clock = now()
+    state, _, schedule = scan_schedule(agent, entry, clock)
+    goal = native_goal_status(agent, entry, budget=True)
+    signal = quota_signal(entry, goal, schedule, state, clock)
+    if signal is None or signal["run"] != result["quota_run"] or goal != result["native_goal"]:
+        return
+    quota = entry.get("quota")
+    if quota is None or (quota["run"] is None) != (signal["run"] is None):
+        window = lookup_plan_window(entry["native_goal"])
+        quota = entry["quota"] = {
+            "run": signal["run"], "retry_at": quota_deadline(clock, window, signal["reset"]),
+            "attempted_at": None, "delivery": None,
+        }
+        audit(entry, "quota_waiting", "plan_quota")
+        registry.write(data)
+        result["quota_retry_at"] = quota["retry_at"]
+        result.pop("quota_delivery", None)
+        return
+    if quota["run"] != signal["run"]:
+        quota.update(run=signal["run"], attempted_at=None, delivery=None)
+        registry.write(data)
+        result.pop("quota_delivery", None)
+    result["quota_retry_at"] = quota["retry_at"]
+    if timestamp(quota["retry_at"]) > clock:
+        return
+    home = entry["home"]
+    if daemon_status(home) != "running" or agent_status(home, agent) != "idle":
+        return
+    window = lookup_plan_window(entry["native_goal"])
+    if window.get("state") in ("limited", "hard_limit"):
+        quota.update(retry_at=quota_deadline(clock, window, signal["reset"]), delivery=window["state"])
+        audit(entry, "quota_" + window["state"], "plan_quota")
+        registry.write(data)
+        result.update(quota_retry_at=quota["retry_at"], quota_delivery=quota["delivery"])
+        return
+    if signal["reset"] is not None and signal["reset"] > clock:
+        quota["retry_at"] = signal["reset"].isoformat()
+        registry.write(data)
+        result["quota_retry_at"] = quota["retry_at"]
+        return
+
+    # Advance the window durably before transport so an ambiguous receipt cannot
+    # produce another recovery message in the same window.
+    claim = dict(quota)
+    quota.update(retry_at=(clock + QUOTA_RETRY_AFTER).isoformat(),
+                 attempted_at=clock.isoformat(), delivery="claimed")
+    audit(entry, "quota_claimed", "plan_quota")
+    registry.write(data)
+    daemon = daemon_status(home)
+    agent_state = agent_status(home, agent)
+    final_clock = now()
+    state, _, schedule = scan_schedule(agent, entry, final_clock)
+    latest_goal = native_goal_status(agent, entry, budget=True)
+    latest_signal = quota_signal(dict(entry, quota=claim), latest_goal, schedule, state, final_clock)
+    if (daemon != "running" or agent_state != "idle" or latest_goal != goal
+            or latest_signal is None or latest_signal["run"] != signal["run"]
+            or (latest_signal["reset"] is not None and latest_signal["reset"] > final_clock)):
+        quota.update(claim)
+        outcome = "changed_before_send"
+    else:
+        prompt = "/goal resume" if goal == "usage_limited" else (
+            "Rift unattended quota recovery: Check the authorized heartbeat, goal, budget and task ledger. "
+            "If the same task is still active and permitted, continue from its last verified progress."
+        )
+        outcome = send_prompt(home, agent, prompt)
+        quota["delivery"] = outcome
+    audit(entry, "quota_" + outcome, "plan_quota")
+    registry.write(data)
+    result.update(quota_retry_at=quota["retry_at"], quota_delivery=outcome)
+
+
 def deliver(registry, data, agent, entry, result):
     state, reason = result["status"], result["reason"]
+    if reason == "plan_quota":
+        recover_quota(registry, data, agent, entry, result)
+        return
+    quota = entry.get("quota")
+    goal = result.get("native_goal")
+    if quota is not None and ((goal == "active" and quota["run"] is None)
+                              or goal in ("budget_limited", "inactive", "changed")):
+        entry["quota"] = None
+        registry.write(data)
     terminal = reason in TERMINAL_ALERTS
     if reason == "heartbeat_completed" or (terminal and result["native_goal"] != "active"):
         if entry.get("local_alert") != reason:
@@ -601,7 +820,7 @@ def deliver(registry, data, agent, entry, result):
     registry.write(data)
     home = entry["home"]
     if (daemon_status(home) != "running" or agent_status(home, agent) != "idle"
-            or native_goal_status(agent, entry) != result["native_goal"]
+            or native_goal_status(agent, entry, budget=entry.get("recover_plan_quota", False)) != result["native_goal"]
             or schedule_status(agent, entry) != (state, reason)):
         incident.update(state="pending", tries=incident["tries"] - 1)
         outcome = "changed_before_send"
@@ -657,18 +876,21 @@ def update(registry, data, args, agent, home):
                 home=home, heartbeat=args.heartbeat, enrolled_at=clock.isoformat(),
                 progress_at=None, wait_until=None, evidence=[], alerts=[], incident=None,
                 native_goal=bind_native_goal(home, agent),
+                recover_plan_quota=args.recover_plan_quota,
             )
             registry.write(data)
-        elif entry.get("native_goal") is None:
-            binding = bind_native_goal(home, agent)
-            if binding is not None:
-                entry["native_goal"] = binding
+        else:
+            binding = entry.get("native_goal") or bind_native_goal(home, agent)
+            recover = args.recover_plan_quota or entry.get("recover_plan_quota", False)
+            if binding != entry.get("native_goal") or recover != entry.get("recover_plan_quota", False):
+                entry.update(native_goal=binding, recover_plan_quota=recover)
                 registry.write(data)
         return {
             "enrolled": True, "heartbeat": args.heartbeat,
             "target": {"type": "agent", "agentId": agent}, "nextRunAt": schedule["nextRunAt"],
             "maxRuns": schedule["maxRuns"], "expiresAt": schedule["expiresAt"],
             "native_goal": "bound" if entry.get("native_goal") is not None else "unbound",
+            "recover_plan_quota": entry.get("recover_plan_quota", False),
         }
     if args.command == "leave":
         if entry is not None:
@@ -731,7 +953,9 @@ def execute(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("enroll").add_argument("--heartbeat", required=True)
+    enroll = commands.add_parser("enroll")
+    enroll.add_argument("--heartbeat", required=True)
+    enroll.add_argument("--recover-plan-quota", action="store_true", help="recover temporary Codex quota limits")
     commands.add_parser("progress").add_argument("--evidence", required=True)
     commands.add_parser("wait").add_argument("--until", required=True, help="future RFC3339 deadline")
     commands.add_parser("check").add_argument("--deliver", action="store_true")

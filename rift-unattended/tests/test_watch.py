@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import platform
 import sqlite3
 import subprocess
 import sys
@@ -166,6 +167,15 @@ else:
     def check(self, *args, agent=None):
         return self.command("check", *args, agent=agent)["checks"][0]
 
+    def check_at(self, clock, *, deliver=True):
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch.object(WATCH, "now", return_value=clock),
+            patch.object(WATCH, "lookup_plan_window", return_value=self.quota_window),
+        ):
+            command = SimpleNamespace(command="check", deliver=deliver)
+            return WATCH.execute(command)["checks"][0]
+
     def native_goal(self, *, handle=THREAD, launch_env=None):
         goal_home = self.root / "codex data?"
         goal_home.mkdir(mode=0o700)
@@ -182,9 +192,11 @@ else:
         db = sqlite3.connect(self.goal_db)
         self.addCleanup(db.close)
         db.execute("PRAGMA journal_mode = WAL")
-        db.execute("CREATE TABLE thread_goals (thread_id TEXT PRIMARY KEY, goal_id TEXT, status TEXT)")
-        db.execute("INSERT INTO thread_goals VALUES (?, ?, 'active')", (THREAD, GOAL))
+        db.execute("CREATE TABLE thread_goals (thread_id TEXT PRIMARY KEY, goal_id TEXT, status TEXT, "
+                   "token_budget INTEGER, tokens_used INTEGER NOT NULL DEFAULT 0)")
+        db.execute("INSERT INTO thread_goals (thread_id, goal_id, status) VALUES (?, ?, 'active')", (THREAD, GOAL))
         db.commit()
+        self.quota_window = {"state": "unknown", "reset_at": None}
         return db
 
     def test_active_goal_reports_natural_expiry_once_even_after_normal_alert(self):
@@ -242,7 +254,7 @@ else:
 
     def test_cross_session_handle_cannot_authorize_terminal_notification(self):
         db = self.native_goal(handle=OTHER)
-        db.execute("INSERT INTO thread_goals VALUES (?, ?, 'active')", (OTHER, AGENT))
+        db.execute("INSERT INTO thread_goals (thread_id, goal_id, status) VALUES (?, ?, 'active')", (OTHER, AGENT))
         db.commit()
         self.enroll()
         self.schedule.unlink()
@@ -280,6 +292,146 @@ else:
             with patch("pwd.getpwall", return_value=[owner]):
                 with self.assertRaises(ValueError):
                     WATCH.read_goal(home, THREAD)
+
+    @unittest.skipUnless(platform.system() == "Darwin", "Darwin system path aliases")
+    def test_native_binding_accepts_darwin_var_alias_but_rejects_nested_symlink(self):
+        self.native_goal()
+        home = self.goal_db.parent.resolve()
+        alias = Path("/var") / home.relative_to("/private/var")
+        self.assertEqual(WATCH.sqlite_home({"CODEX_SQLITE_HOME": str(alias)}), home)
+        nested = alias.parent / "goal-link"
+        nested.symlink_to(home, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            WATCH.sqlite_home({"CODEX_SQLITE_HOME": str(nested)})
+
+    def test_native_plan_quota_waits_persists_retries_and_clears_on_active(self):
+        db = self.native_goal()
+        db.execute("UPDATE thread_goals SET status='usage_limited'")
+        db.commit()
+        enrollment = self.command("enroll", "--heartbeat", HEARTBEAT, "--recover-plan-quota")
+        self.assertEqual(enrollment["recover_plan_quota"], True)
+        self.write_schedule(nextRunAt=at(210))
+        clock = datetime.now(timezone.utc)
+        state = self.state.read_bytes()
+        self.assertEqual(self.check_at(clock, deliver=False)["reason"], "plan_quota")
+        self.assertEqual(self.state.read_bytes(), state)
+        result = self.check_at(clock)
+        retry = WATCH.timestamp(result["quota_retry_at"])
+        self.assertEqual(retry, clock + timedelta(hours=1))
+        self.assertEqual(self.sent(), [])
+        self.check_at(retry - timedelta(seconds=1))
+        self.assertEqual(self.sent(), [])
+        result = self.check_at(retry)
+        self.assertEqual(result["quota_delivery"], "sent")
+        self.assertEqual(self.sent(), [[AGENT, "/goal resume"]])
+        self.check_at(retry)
+        self.assertEqual(len(self.sent()), 1)
+        self.check_at(retry + timedelta(hours=1))
+        self.assertEqual(len(self.sent()), 2)
+        db.execute("UPDATE thread_goals SET status='active'")
+        db.commit()
+        self.assertEqual(self.check_at(retry + timedelta(hours=1))["reason"], "heartbeat_ok")
+        self.assertNotIn("quota_retry_at", self.check_at(retry + timedelta(hours=1), deliver=False))
+
+    def test_plan_quota_heartbeat_error_uses_exact_code_and_reset(self):
+        self.native_goal()
+        self.command("enroll", "--heartbeat", HEARTBEAT, "--recover-plan-quota")
+        clock = datetime.now(timezone.utc)
+        attempt = self.record(1, 0, "failed")
+        attempt["endedAt"] = clock.isoformat()
+        for error in ("429 Too Many Requests", "Payment required", "Permission denied",
+                      'user text contains {"error":{"type":"usage_limit_reached"}}'):
+            with self.subTest(error=error):
+                attempt["error"] = error
+                self.write_schedule(runs=[attempt], nextRunAt=at(150))
+                self.assertEqual(self.check_at(clock)["reason"], "heartbeat_ok")
+        retry = clock + timedelta(minutes=17)
+        detail = json.dumps({"error": {"type": "usage_limit_reached", "resets_at": retry.timestamp()}})
+        attempt["error"] = f"unexpected status 429 Too Many Requests: {detail}, url: fixture"
+        self.write_schedule(runs=[attempt])
+        self.assertEqual(self.check_at(clock)["quota_retry_at"], retry.isoformat())
+        self.assertEqual(self.check_at(retry)["quota_delivery"], "sent")
+        self.assertIn("same task", self.sent()[0][1])
+        self.assertNotIn("/goal resume", self.sent()[0][1])
+        self.check_at(retry + timedelta(hours=1))
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_plan_quota_rechecks_goal_heartbeat_and_agent_before_recovery(self):
+        db = self.native_goal()
+        self.command("enroll", "--heartbeat", HEARTBEAT, "--recover-plan-quota")
+        self.write_schedule(nextRunAt=at(210))
+        clock = datetime.now(timezone.utc)
+        db.execute("UPDATE thread_goals SET status='usageLimited'")
+        db.commit()
+        retry = WATCH.timestamp(self.check_at(clock)["quota_retry_at"])
+        for goal_state in ("budgetLimited", "budget_limited", "paused", "blocked", "complete"):
+            with self.subTest(goal_state=goal_state):
+                db.execute("UPDATE thread_goals SET status=?", (goal_state,))
+                db.commit()
+                self.check_at(retry)
+                self.assertEqual(self.sent(), [])
+        db.execute("UPDATE thread_goals SET status='usageLimited'")
+        db.commit()
+        for status in ("running", "paused", "closed"):
+            self.write_agent(Status=status)
+            self.check_at(retry)
+        self.write_agent(PendingPermissions=["pending"])
+        self.check_at(retry)
+        self.assertEqual(self.sent(), [])
+        self.write_agent()
+        self.write_schedule(expiresAt=retry.isoformat())
+        self.check_at(retry)
+        self.assertEqual(self.sent(), [])
+        self.write_schedule(expiresAt=None, maxRuns=1, runs=[self.record(1, 0)])
+        self.check_at(retry)
+        self.assertEqual(self.sent(), [])
+        self.write_schedule(maxRuns=None, runs=[])
+        db.execute("UPDATE thread_goals SET goal_id='replacement'")
+        db.commit()
+        self.check_at(retry)
+        self.assertEqual(self.sent(), [])
+        self.command("leave")
+        self.assertEqual(self.command("check", "--deliver"), {"checks": []})
+
+    def test_account_window_defers_recovery_and_checks_actual_token_budget(self):
+        db = self.native_goal()
+        self.command("enroll", "--heartbeat", HEARTBEAT, "--recover-plan-quota")
+        self.write_schedule(nextRunAt=at(210))
+        db.execute("UPDATE thread_goals SET status='usage_limited'")
+        db.commit()
+        clock = datetime.now(timezone.utc)
+        reset = clock + timedelta(minutes=15)
+        self.quota_window = {"state": "limited", "reset_at": reset.isoformat()}
+        self.assertEqual(self.check_at(clock)["quota_retry_at"], reset.isoformat())
+        later = reset + timedelta(minutes=20)
+        self.quota_window = {"state": "hard_limit", "reset_at": later.isoformat()}
+        self.assertEqual(self.check_at(reset)["quota_retry_at"], later.isoformat())
+        self.assertEqual(self.sent(), [])
+        self.quota_window = {"state": "available", "reset_at": None}
+        db.execute("UPDATE thread_goals SET token_budget=123, tokens_used=123")
+        db.commit()
+        self.assertEqual(self.check_at(later)["reason"], "native_goal_budget_limited")
+        self.assertEqual(self.sent(), [])
+
+    def test_quota_claim_rolls_back_when_heartbeat_completes_before_send(self):
+        db = self.native_goal()
+        self.command("enroll", "--heartbeat", HEARTBEAT, "--recover-plan-quota")
+        self.write_schedule(nextRunAt=at(210))
+        db.execute("UPDATE thread_goals SET status='usage_limited'")
+        db.commit()
+        clock = datetime.now(timezone.utc)
+        due = WATCH.timestamp(self.check_at(clock)["quota_retry_at"])
+        (self.root / "complete_before_send").touch()
+        self.assertEqual(self.check_at(due)["quota_delivery"], "changed_before_send")
+        self.assertEqual(self.sent(), [])
+
+    def test_plan_quota_does_not_recover_without_opt_in(self):
+        db = self.native_goal()
+        self.enroll()
+        db.execute("UPDATE thread_goals SET status='usage_limited'")
+        db.commit()
+        self.assertNotIn("quota_retry_at", self.check_at(datetime.now(timezone.utc) + timedelta(hours=2)))
+        self.assertEqual(self.sent(), [])
 
     def test_enroll_requires_exact_full_owner_and_regular_schedule(self):
         self.command("enroll", "--heartbeat", "../escape", returns=2)
