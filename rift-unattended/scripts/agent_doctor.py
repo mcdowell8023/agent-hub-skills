@@ -63,6 +63,8 @@ def main() -> int:
         _, out = run([paseo, "agent", "inspect", "--json", agent], timeout=30)
         obj = parse_json(out)
         if obj:
+            # watch.py requires the full agent id; accept a unique prefix from CLI users.
+            agent = obj.get("Id") or agent
             provider = (obj.get("Provider") or "").lower()
             add("agent_provider", provider in ("codex", "pi"),
                 provider or "unknown",
