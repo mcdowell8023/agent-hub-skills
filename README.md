@@ -16,6 +16,7 @@ Personal Agent Hub 的核心 skill 集合。提供跨设备 Agent 交接、浏�
 | Skill | 用途 |
 |---|---|
 | [rift-dispatch](rift-dispatch/) | 智能任务派发：任务分类 → 选模型 → 选通道（Paseo 子会话 / `pi -p` CLI）<br>⚠️ 原 `smart-dispatch`，2026-08-27 更名，git 历史保留 |
+| [rift-team](rift-team/) | 团队模式主脑编排：计划 → `/rift-dispatch` 派发 → 独立验收 → 台账；主脑不碰业务执行文件，全部执行交给可见子会话 |
 | [rift-reap](rift-reap/) | 归档自己派出去的子会话（`rift-dispatch` 的反向）<br>⛔ 硬边界：只动 `parent-agent-id == 自己` 的，顶层会话与别人的子会话一律不碰 |
 | [rift-integration-qa](rift-integration-qa/) | QA 统一入口：TDD · 三层一致(DB↔API↔FE) · 契约验证 · 假绿检测 · 真机回归 · 部署后验证 · 视觉验证<br>⚠️ 原 `integration-qa`，2026-08-27 更名 |
 | [rift-egress-relay](rift-egress-relay/) | 本机到某个端点被网络层拦截时，借道另一台联网机器做 egress 中继<br>⭐ 既有工具链**不改代码**，导出 `HTTPS_PROXY` 即恢复；凭据与私钥不离开本机 |
@@ -40,7 +41,7 @@ bash ~/AgentWorkspace/projects/skills/agent-hub-skills/scripts/install-links.sh
 # 等价的内联版本（⚠️ 不要用 rm -rf：本机 rm 被 shim 成 mavis-trash，单次要好几秒）
 REPO=~/AgentWorkspace/projects/skills/agent-hub-skills
 for s in hub-handoff hub-comm browser-preflight db-connect \
-         rift-dispatch rift-reap rift-integration-qa rift-egress-relay rift-mail-triage \
+         rift-dispatch rift-team rift-reap rift-integration-qa rift-egress-relay rift-mail-triage \
          rift-remote-exec skill-loader pingcode-api; do
   for d in ~/.claude/skills ~/.minimax/skills ~/.agents/skills ~/.codex/skills ~/.codebuddy/skills; do
     [ -d "$d" ] || continue
