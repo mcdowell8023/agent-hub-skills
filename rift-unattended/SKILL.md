@@ -20,6 +20,73 @@ paseo import --provider codex --cwd "$task_dir" "$codex_thread_id"
 
 从 Paseo 中打开新建或导入的会话，在该会话恢复任务并核对原生 goal、`PASEO_AGENT_ID` 和工作区，再执行启动流程。
 
+## 开箱即用（Pi）
+
+新会话、首次启用或换机器时，按这个顺序做，不要凭记忆拼命令。
+
+1. **先自检（只读，不改任何东西）**
+
+```bash
+python3 "$skill_dir/scripts/pi_doctor.py" --agent "$PASEO_AGENT_ID"
+```
+
+看到 `RESULT: PASS` 才继续。缺 `pi-goal` 时先 `pi install npm:@narumitw/pi-goal`；缺 `pi-loop` 按需装。`native_goal: unbound` 是 Pi 的正常状态，不是失败。
+
+2. **刚装扩展才需要 reload**
+
+```bash
+paseo agent reload "$PASEO_AGENT_ID"
+paseo send "$PASEO_AGENT_ID" "/goal status"
+```
+
+⛔ 不要把 `/reload` 当普通消息发给模型，它不会加载扩展。
+
+3. **启动目标（一个会话只保留一个未完成目标）**
+
+先 `/goal status`，确认没有冲突目标，再发一条完整目标：
+
+```text
+/goal 目标：<一句话>。交付物：<文件/链接/验收矩阵>。验收条件：<可复跑命令、可点击路径、PASS 判据>。允许自动：<部署、读回、清理等>。必须由用户决定：<发布、外发、真实客户等>。停机：<预算耗尽、连续阻塞、用户暂停>。
+```
+
+目标里必须写清三件事：交付物、验收条件、允许停机和例外。默认自动续跑 25 轮后暂停，按 `/goal` 面板恢复；不要用 heartbeat 代替 25 轮暂停。
+
+4. **建立 30 分钟 heartbeat**
+
+```bash
+export PASEO_AGENT_ID="<完整 agent id>"
+python3 "$skill_dir/scripts/watch.py" heartbeats
+paseo heartbeat create --json --name "<任务名>-$(date +%Y%m%d)" \
+  --cron '*/30 * * * *' --timezone Asia/Shanghai "<业务 prompt>"
+python3 "$skill_dir/scripts/watch.py" leave      # 旧登记存在时
+python3 "$skill_dir/scripts/watch.py" enroll --heartbeat "<新 heartbeat id>"
+python3 "$skill_dir/scripts/watch.py" status
+```
+
+Pi 登记时不要加 `--recover-plan-quota`。heartbeat prompt 必须包含：
+
+> 每轮必须给出一个具体动作、证据，或明确的“本轮无可推进，原因与下次复查条件”，不得静默。
+
+5. **每轮收子会话结果**
+
+只看四样：报告文件、工作域 inbox、`paseo logs`、git/部署产物。⛔ 不要只凭 `idle` 或 `LastUsage` 判断子会话死亡；有产物就是完成，没产物才按超时处理。
+
+6. **回合汇报**
+
+每个 heartbeat/目标回合至少报一个具体动作、证据，或“本轮无可推进，原因与下次复查条件”。⛔ 不允许静默。
+
+### 常见故障对照
+
+| 现象 | 判断 | 动作 |
+|---|---|---|
+| `native_goal: unbound` | Pi 的正常状态，巡查器只绑 Codex | 不用修；继续用 `/goal` + heartbeat |
+| `heartbeat_missing` | 登记指向的 heartbeat 已不存在 | 重新 `heartbeat create`，再 `watch.py leave` + `enroll`；goal 不受影响 |
+| 子会话 `idle`、`LastUsage` 为 0 | 可能只是没有新回合 | 先查报告/inbox/logs；有产物按完成处理 |
+| `paseo send` 返回 0 | 只代表入队，不代表已处理 | 查 `paseo logs` 或报告文件 |
+| `/reload` 发文本没反应 | 扩展不会加载 | 用 `paseo agent reload` |
+| 25 轮后停住 | Pi goal 保护 | 按 `/goal` 面板恢复，不是故障 |
+| 模型容量、Jenkins、测试环境报错 | 多数是可自办事项 | 查登记凭据和现有通道；不要当用户阻塞 |
+
 ## 启动与唤醒
 
 开工前从任务目录向上识别所属工作域，先查并读取该域的 `.ai/templates/工具箱清单.md`。缺失时使用该域已有的 skill 索引。工作域路径、工单和内部数据留在该域台账和证据中。
