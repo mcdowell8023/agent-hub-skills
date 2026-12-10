@@ -117,7 +117,7 @@ def main() -> int:
                 add("native_goal_bound", obj.get("native_goal") == "bound",
                     str(obj.get("native_goal")),
                     "verify Codex thread / re-enroll; codex must be bound")
-            elif provider in ("pi",) or provider:
+            elif provider and obj.get("enrolled"):
                 add("native_goal_expected_unbound", obj.get("native_goal") == "unbound",
                     str(obj.get("native_goal")), "Pi/other providers are expected unbound; not a failure")
         else:
