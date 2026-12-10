@@ -96,6 +96,7 @@ consistency §3o ⑬ 强制每个 None 条目都带这类探测，且只认探�
 
 | Provider | model id | 费率 | 角色 |
 |---|---|---|---|
+| `codebuddy-code` | `hy4flash` | 0.03x（2026-11-30 面板） | 付费型号，仅显式指定时使用；不进入免费池或自动降级链。派发前核当期费率与清单，派发后回读运行型号。 |
 | `codebuddy-code` | **`hy4flash-free`** | **0.00x** | ⭐ T0 免费池 priority **1**（🔴 2026-11-19 起接替 hy3；用户 /model 面板确认 cb 免费只剩这一条；thinking=max 承 hy3 先例，⛔ 无独立盲评） |
 | `qoderclicn` | ~~`qfmodel`~~ | ~~0.00x~~ → **0.10x** | 🔴 2026-11-19 移出免费池（qcn 无免费档）；付费派发按钱包规则仍可用。⚠️ ⛔ 不等于百炼版（09-24 第二轮显著更弱） |
 | `joycode` | **`joycode/JoyAI-Code-1.6`** | **0x** | 📜 2026-10-10 接入；**2026-12-10 移出自动 T0**（用户裁定，仅显式可派）。⚠️ 2026-11-15 底座变更：IDE 已卸载，改走 `JoyCode.app` 本地 responses 代理 + `joycode-openai-shim.mjs`（SKILL §3.2f），⛔ 不是 Paseo provider ⇒ 只走 cli；无思考档。11-16 配额耗尽实证 0x 仍在，但不再自动占用免费池。 |

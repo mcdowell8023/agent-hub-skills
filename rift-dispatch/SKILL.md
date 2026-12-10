@@ -185,7 +185,7 @@ args = parse_args(user_input)
 want_free = False          # 第 2 段按 args.free/explicit_model 定值，⛔ 不在别处冒出
 
 WHITELIST = {                                   # P0，routing §1
-  'codebuddy-code':   ['hy4flash-free', 'hy4-preview', 'glm-5.3-flash',
+  'codebuddy-code':   ['hy4flash-free', 'hy4flash', 'hy4-preview', 'glm-5.3-flash',
                        'deepseek-v4.1-flash',    # ⚠️ 2026-09-24 起⛔不再是 cb 的 T1 自动落点——
                        # 涨到 **0.11x**（0.06x→0.03x→0.11x，用户截图实测），反超 glm-5.3-flash(0.06x)。
                        # 仍在白名单内⇒可显式 --model 派发，只是不再自动选中（见 WALLET_PREF 同名条目）。

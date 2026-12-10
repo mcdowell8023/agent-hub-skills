@@ -5,6 +5,7 @@
     "_note": "⛔ 2026-08-16 用户决策（model-routing.md 硬性约束 6），优先级最高。对【白名单 provider】(codebuddy-code / qoderclicn)：不在本表的 model id 一律禁止派发，包括本文件 models 里仍有完整条目的。⚠️ 豁免 provider（whitelist.exempt）走另一套校验，⛔ 不受本表约束——LAST_RESORT 的 claude/claude-sonnet-5 走豁免集，⛔ 不是违例。",
     "codebuddy-code": [
       "hy4flash-free",
+      "hy4flash",
       "hy4-preview",
       "glm-5.3-flash",
       "deepseek-v4.1-flash",
@@ -196,6 +197,7 @@
       "deepseek-v4-flash": 0.17,
       "kimi-k3-1": 1.62,
       "hy4flash-free": 0.0,
+      "hy4flash": 0.03,
       "_source_20261119": "用户 /model 面板 m11140：hy4std x0.29 / hy4flash-free x0.00 / hy4flash x0.03 / deepseek-v4.1-flash x0.11 / glm-5.3 x0.69 / glm-5.3-flash x0.08 / glm-5.2 x0.79 / space-bunny x0.08 / minimax-m3.1-flash x0.08 / minimax-m2.7 x0.19 / kimi-k3.1-pro x0.97 / kimi-k3-1 x1.62 / kimi-k2.8-preview x0.77 / deepseek-v4-pro x0.51 / step-5-preview x0.33 / mimo-v2.6-pro x0.13"
     },
     "qoderclicn": {
@@ -2691,7 +2693,8 @@
       "trae/Qwen3.8-Flash": "qwF3.8",
       "trae/Qwen3.8-Max": "qwM3.8",
       "trae/Qwen3.7-Plus": "qwP3.7",
-      "hy4flash-free": "hy4ff"
+      "hy4flash-free": "hy4ff",
+      "hy4flash": "hy4fp"
     },
     "🔴 rules": [
       "⛔ **缩写必须含版本号** —— dspF4 / glmF5.3 / k3.2 / gpt5.5。⛔ 不许写成 dsp / glm / kimi。",
@@ -3169,6 +3172,10 @@
       "deepseek-v4-pro": {
         "label": "Deepseek-V4-Pro",
         "credit": 0.51
+      },
+      "hy4flash": {
+        "label": "Hy4 flash",
+        "credit": 0.03
       },
       "hy4flash-free": {
         "label": "Hy4 Flash Free",

@@ -643,6 +643,13 @@ CASES = [
       provider='codebuddy-code', model='deepseek-v4.1-flash', task_type='core',
       want=dict(upstream='codebuddy-code', model='deepseek-v4.1-flash',
                 requires_output_validation=True, tier_substitutions=[])),
+ dict(n='explicit paid hy4flash uses the exact Paseo model', provider='codebuddy-code', model='hy4flash',
+      task_type='core', want=dict(upstream='codebuddy-code', model='hy4flash', channel='paseo')),
+ dict(n='paid hy4flash absent in live model list must stop', provider='codebuddy-code', model='hy4flash',
+      task_type='core', paseo_unlisted={'codebuddy-code/hy4flash'}, paseo_stop=True,
+      paseo_report=[('codebuddy-code/hy4flash', False)]),
+ dict(n='free-only workspace must not probe paid hy4flash', provider='codebuddy-code', model='hy4flash',
+      task_type='core', cwd=CO, policy=CO_POLICY, block='policy', no_paid_probe=True),
  # ── 2026-10-02 cb 内置 `space-bunny`（付费 x0.03，折扣至 10-07）──
  #    ⛔ 只进白名单（显式可派），⛔ 不进任何自动池：cb 路由上没评测过（Qoder 版 Qwen3.8-Flash 与百炼版同名却显著更弱的前车之鉴）
  dict(n='显式 cb + space-bunny ⇒ 放行（白名单），Paseo 已登记时走 paseo', provider='codebuddy-code', model='space-bunny',
