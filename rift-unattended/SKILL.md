@@ -20,6 +20,15 @@ paseo import --provider codex --cwd "$task_dir" "$codex_thread_id"
 
 从 Paseo 中打开新建或导入的会话，在该会话恢复任务并核对原生 goal、`PASEO_AGENT_ID` 和工作区，再执行启动流程。
 
+## 用户怎么触发
+
+用户不需要自己敲 shell 命令。两种入口：
+
+1. 在对话框里选择 `/rift-unattended`，然后直接写目标：交付物、验收条件、允许自动做什么、什么必须问用户、什么情况停机。
+2. 不选 skill，直接说关键词：「无人值守」「继续推进」「盯到验收」「每 30 分钟巡查」；模型应加载本 skill。
+
+下面的命令是**执行席内部**用的，不是让用户手工执行的。用户只需要把目标说清楚；provider 判定、goal、heartbeat、子会话收割都由执行席完成。
+
 ## 开箱即用（先判定 provider）
 
 新会话、首次启用或换机器时，按这个顺序做，不要凭记忆拼命令。先判定 provider，**Codex 是默认主线，Pi 是补充路径，其他 provider 只用台账 + heartbeat**。
