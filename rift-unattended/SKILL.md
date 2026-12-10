@@ -20,38 +20,41 @@ paseo import --provider codex --cwd "$task_dir" "$codex_thread_id"
 
 从 Paseo 中打开新建或导入的会话，在该会话恢复任务并核对原生 goal、`PASEO_AGENT_ID` 和工作区，再执行启动流程。
 
-## 开箱即用（Pi）
+## 开箱即用（先判定 provider）
 
-新会话、首次启用或换机器时，按这个顺序做，不要凭记忆拼命令。
+新会话、首次启用或换机器时，按这个顺序做，不要凭记忆拼命令。先判定 provider，**Codex 是默认主线，Pi 是补充路径，其他 provider 只用台账 + heartbeat**。
+
+| provider | 目标机制 | 自检重点 | 启动 | 巡查登记 |
+|---|---|---|---|---|
+| `codex` | 原生 goal：`get_goal` / `create_goal` / `update_goal` | `codex` 可用、`native_goal: bound` | `paseo agent run --provider codex` 或 `paseo import` | `enroll --recover-plan-quota`（已授权时） |
+| `pi` | 扩展 `/goal`，25 轮暂停 | `pi` ≥0.80.6、`pi-goal`、`native_goal: unbound` 正常 | `paseo agent reload` 后 `/goal status` | `enroll`，不要加 recover |
+| 其他 | 无 goal；台账 + heartbeat | agent 存活、heartbeat 归属 | `paseo send` 等空闲 | `enroll`，不要伪造 goal |
 
 1. **先自检（只读，不改任何东西）**
 
 ```bash
-python3 "$skill_dir/scripts/pi_doctor.py" --agent "$PASEO_AGENT_ID"
+python3 "$skill_dir/scripts/agent_doctor.py" --agent "$PASEO_AGENT_ID"
 ```
 
-看到 `RESULT: PASS` 才继续。缺 `pi-goal` 时先 `pi install npm:@narumitw/pi-goal`；缺 `pi-loop` 按需装。`native_goal: unbound` 是 Pi 的正常状态，不是失败。
+看到 `RESULT: PASS` 才继续。缺 `pi-goal` 时先 `pi install npm:@narumitw/pi-goal`；缺 `pi-loop` 按需装。`native_goal: unbound` 对 Pi 和其他 provider 是正常状态；对 Codex 不是，要修。
 
-2. **刚装扩展才需要 reload**
+2. **启动目标（按 provider 分流）**
+
+**Codex（默认主线）**：在会话内先 `get_goal`，没有冲突目标再 `create_goal`，写入交付物、验收条件、允许停机和例外；阶段变化用 `update_goal`，完成用 `update_goal(status="complete")` 后 `get_goal` 回读。Codex 不需要 reload，也不要发 `/goal`。
+
+**Pi（补充路径）**：只有刚装 `pi-goal`/`pi-loop` 才 reload，然后发 `/goal status`，确认没有冲突目标再启动：
 
 ```bash
 paseo agent reload "$PASEO_AGENT_ID"
 paseo send "$PASEO_AGENT_ID" "/goal status"
+paseo send "$PASEO_AGENT_ID" "/goal 目标：<一句话>。交付物：<文件/链接/验收矩阵>。验收条件：<可复跑命令、可点击路径、PASS 判据>。允许自动：<部署、读回、清理等>。必须由用户决定：<发布、外发、真实客户等>。停机：<预算耗尽、连续阻塞、用户暂停>。"
 ```
 
-⛔ 不要把 `/reload` 当普通消息发给模型，它不会加载扩展。
+⛔ 不要把 `/reload` 当普通消息发给模型，它不会加载扩展。Pi 默认自动续跑 25 轮后暂停，按 `/goal` 面板恢复；不要用 heartbeat 代替 25 轮暂停。
 
-3. **启动目标（一个会话只保留一个未完成目标）**
+**其他 provider**：没有原生 goal，也没有 Pi 扩展；不要伪造 `get_goal`/`create_goal`，以台账 + heartbeat 维持，唤醒用 `paseo send` 等会话空闲。
 
-先 `/goal status`，确认没有冲突目标，再发一条完整目标：
-
-```text
-/goal 目标：<一句话>。交付物：<文件/链接/验收矩阵>。验收条件：<可复跑命令、可点击路径、PASS 判据>。允许自动：<部署、读回、清理等>。必须由用户决定：<发布、外发、真实客户等>。停机：<预算耗尽、连续阻塞、用户暂停>。
-```
-
-目标里必须写清三件事：交付物、验收条件、允许停机和例外。默认自动续跑 25 轮后暂停，按 `/goal` 面板恢复；不要用 heartbeat 代替 25 轮暂停。
-
-4. **建立 30 分钟 heartbeat**
+3. **建立 30 分钟 heartbeat**
 
 ```bash
 export PASEO_AGENT_ID="<完整 agent id>"
@@ -59,13 +62,18 @@ python3 "$skill_dir/scripts/watch.py" heartbeats
 paseo heartbeat create --json --name "<任务名>-$(date +%Y%m%d)" \
   --cron '*/30 * * * *' --timezone Asia/Shanghai "<业务 prompt>"
 python3 "$skill_dir/scripts/watch.py" leave      # 旧登记存在时
+# Codex：只有已授权自动推进才加 --recover-plan-quota
 python3 "$skill_dir/scripts/watch.py" enroll --heartbeat "<新 heartbeat id>"
 python3 "$skill_dir/scripts/watch.py" status
 ```
 
-Pi 登记时不要加 `--recover-plan-quota`。heartbeat prompt 必须包含：
+Codex 登记后 `native_goal` 应为 `bound`；Pi 和其他 provider 为 `unbound` 是预期状态。heartbeat prompt 必须包含：
 
 > 每轮必须给出一个具体动作、证据，或明确的“本轮无可推进，原因与下次复查条件”，不得静默。
+
+4. **确认巡查结果**
+
+`watch.py status` 返回 `status: ok` 才继续。`heartbeat_missing` 先重建 heartbeat 再 `leave` + `enroll`，它不影响正在运行的 goal；`native_goal: unbound` 对 Codex 不是正常状态，对 Pi 和其他 provider 正常。
 
 5. **每轮收子会话结果**
 
@@ -79,7 +87,7 @@ Pi 登记时不要加 `--recover-plan-quota`。heartbeat prompt 必须包含：
 
 | 现象 | 判断 | 动作 |
 |---|---|---|
-| `native_goal: unbound` | Pi 的正常状态，巡查器只绑 Codex | 不用修；继续用 `/goal` + heartbeat |
+| `native_goal: unbound` | Pi/其他 provider 正常；Codex 不正常 | Pi 不用修；Codex 查 thread/identity 和 enroll |
 | `heartbeat_missing` | 登记指向的 heartbeat 已不存在 | 重新 `heartbeat create`，再 `watch.py leave` + `enroll`；goal 不受影响 |
 | 子会话 `idle`、`LastUsage` 为 0 | 可能只是没有新回合 | 先查报告/inbox/logs；有产物按完成处理 |
 | `paseo send` 返回 0 | 只代表入队，不代表已处理 | 查 `paseo logs` 或报告文件 |
@@ -108,7 +116,18 @@ python3 "$skill_dir/scripts/watch.py" heartbeats
 
 业务 heartbeat prompt 带任务标识，要求「回读原会话 goal 与台账，核对归属、授权、预算和停机状态。检查子会话的版本与证据，完成项先存 inbox 再更新任务板和进度摘要。按并行调度流程补位并复查到期等待。沿用实施与独立验收分工，按台账首屏简报阶段增量、需用户决定的一件事或最终结果。」
 
-## Pi 宿主的 goal 与 loop
+## Codex 原生 goal（默认主线）
+
+无人值守最初就是按 Codex 原生 goal 设计的，Codex 会话优先走这条；不要把 Pi 的 `/goal` 当成默认实现。
+
+1. **启动会话**：新会话用 `paseo agent run --provider codex --cwd "$task_dir" --no-wait "$task_prompt"`；已有原生 thread 且要保留上下文时，先结束该 thread 的独立终端运行，再 `paseo import --provider codex --cwd "$task_dir" "$codex_thread_id"`。
+2. **在会话内核对目标**：先 `get_goal`，确认没有其他未完成目标，再 `create_goal` 写完整交付物与验收条件；阶段变化用 `update_goal` 调整，完成用 `update_goal(status="complete")` 后 `get_goal` 回读。
+3. **巡查绑定**：`python3 "$skill_dir/scripts/watch.py" enroll --heartbeat "<id>" --recover-plan-quota`。只有已授权自动推进的 Codex 任务才加 `--recover-plan-quota`；回读 `status` 应显示 `native_goal: bound`。
+4. **`native_goal: unbound` 对 Codex 不是正常状态**。说明 thread 身份、持久化句柄或 watch 绑定没对上，要先修，不要当成可继续。
+5. **在途消息**：Hub 上的 Codex CLI 0.172.0 已验证 `codex queue --thread <native-thread-id> --message <text>`（省略 `--resume`）在回合结束后处理；入队后按回合记录核实执行，勿用于唤醒 `paused` / `blocked` 目标。
+6. **套餐额度**：只有 `usageLimited` / `usage_limited` 或明确的 `usage_limit_reached` 才由巡查按 `quota_retry_at` 恢复；普通 429、权限、计费错误和显式预算耗尽不触发。
+
+## Pi 宿主（补充路径）
 
 Pi 核心没有原生 goal。需要原会话自行续跑时，在 Pi 中安装并加载 `@narumitw/pi-goal`（要求 Pi ≥0.80.6）；需要重复轮询或事件驱动时再装 `@trevonistrevon/pi-loop`。loop 只用于确需重复执行的工作，不能拿它代替目标语义。
 
@@ -132,6 +151,10 @@ Pi goal 要点：
 - 完成用 `goal_complete`，真实阻塞用 `goal_blocked`，只等外部事件用 `goal_wait`。Codex 的 `get_goal`/`update_goal`/`create_goal` 在 Pi 上不存在，不得在回执里伪造这些调用。
 - `/loop` 只负责重复/定时执行，不改变目标状态；启用前先 `/loop` 查看当前配置和权限，避免与原 goal 叠加。不要把模型容量、Jenkins 凭据、测试环境或 MCP 当作阻塞。
 - Pi 会话在巡查登记里显示 `native_goal: unbound` 是正常现象，不是故障；巡查器不会绑定 Pi goal，任务仍靠 heartbeat + 台账。不要把 `unbound` 或 `heartbeat_missing` 直接当成“不能继续”。
+
+## 其他 provider
+
+没有原生 goal，也没有 Pi 扩展时，不要伪造 `get_goal` / `create_goal`，也不要把 `/goal` 当前置。任务以**台账 + heartbeat**维持；`watch.py status` 的 `native_goal: unbound` 是预期状态。唤醒用 `paseo send`，等会话空闲再发；子会话结果仍以报告、inbox、logs、git 产物为准。
 
 ## 并行调度
 
