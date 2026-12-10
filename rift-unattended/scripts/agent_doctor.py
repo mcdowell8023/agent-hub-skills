@@ -66,8 +66,7 @@ def main() -> int:
             # watch.py requires the full agent id; accept a unique prefix from CLI users.
             agent = obj.get("Id") or agent
             provider = (obj.get("Provider") or "").lower()
-            add("agent_provider", provider in ("codex", "pi"),
-                provider or "unknown",
+            add("agent_provider", bool(provider), provider or "unknown",
                 "Codex is primary; Pi is supported; other providers use ledger + heartbeat only")
             add("agent_status", obj.get("Status") in ("idle", "running"), str(obj.get("Status")),
                 "check paseo agent inspect")
