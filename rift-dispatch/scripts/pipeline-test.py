@@ -34,6 +34,8 @@ FAMILY = {
     'joycode/JoyAI-Code-1.6':              'JoyAI',
     'codebuddy-code/glm-5.3-flash':        'GLM(智谱)',
     'codex/gpt-5.6-sol':                   'GPT',
+    'codex/gpt-6.2-sol':                   'GPT',
+    'codex/gpt-6.1-terra':                 'GPT',
     'claude/claude-sonnet-5':              'Claude',
     'volcengine-coding/deepseek-v4-flash': 'DeepSeek',
 }
@@ -191,17 +193,17 @@ HY4_EXPIRED = DT(2026, 12, 3, 15)    # hy4 freeUntil=2026-11-30T23:29 之后 ⇒
 JOY = 'joycode/JoyAI-Code-1.6'
 JOYK = f'joycode/{JOY}'              # 冷却 / 核价记录的键是 'upstream/model'
 # 🔴 2026-11-19 起免费池= hy4flash-free + JoyAI-Code-1.6；「只留 hy4flash-free」须把 JoyAI 冷却
-COOL_NON_HY3 = {JOYK: DT(2099, 1, 1)}   # 只留 hy4flash-free 参与
-COOL_NON_JOY = {HY3: DT(2099, 1, 1)}    # 只留 JoyAI 参与（🔴 JoyAI freeUntil=2026-11-06 已过 ⇒ 承载「窗口过期」分支用例）
+COOL_NON_HY3 = {}   # 只留 hy4flash-free 参与
+COOL_NON_JOY = {HY3: DT(2099, 1, 1)}    # 历史名：只挡 hy4（JoyAI 已移出免费池）
 JOY_PAST = DT(2026, 11, 7, 15)          # JoyAI 窗口（11-06T23:59）之后的一个时刻
 CO = '/home/u/company/projects/app'        # 公司目录下的工作区（expand_home 桩把 ~ 展开成 /home/u）
 CO_POLICY = {'rules': [{'id': 'company-no-personal-spend', 'when': {'workspaceUnder': ['~/company']},
-                        'allow': {'upstreams': ['claude'], 'freePool': True},
-                        'fallback': {'upstream': 'claude', 'model': 'claude-sonnet-5', 'thinking': 'max'}}]}
+                        'allow': {'upstreams': ['claude', 'codex'], 'freePool': True},
+                        'fallback': {'upstream': 'codex', 'model': 'gpt-6.2-sol', 'thinking': 'xhigh'}}]}
 CO_POLICY_NO_FREEPOOL = {'rules': [{'id': 'company-no-freepool', 'when': {'workspaceUnder': ['~/company']},
                          'allow': {'upstreams': ['claude'], 'freePool': False},
                          'fallback': {'upstream': 'claude', 'model': 'claude-sonnet-5', 'thinking': 'max'}}]}
-COOL_ALL_FREE = {HY3: DT(2099, 1, 1), f'joycode/joycode/JoyAI-Code-1.6': DT(2099, 1, 1)}
+COOL_ALL_FREE = {HY3: DT(2099, 1, 1)}   # 免费池现在只有 hy4flash-free
 JOY_AFTER = DT(2026, 11, 7, 15)      # JoyCode 免费期（2026-11-06 23:59）之后
 JOY_ARGV = ['node', '~/AgentWorkspace/configs/joycode-shim/joycode-dispatch.mjs', 'ask', '--prompt-file', '<prompt-file>', '--timeout', '1800']
 TRAE_ARGV = ['node', '~/AgentWorkspace/configs/trae-bridge/trae-dispatch.mjs', 'ask', '--prompt-file', '<prompt-file>', '--timeout', '1800']
@@ -210,42 +212,42 @@ CASES = [
  # ═══ 2026-10-10 本地用户策略：公司目录（~/company）只用 Claude + 当前确实免费的免费池（⛔ 不花个人付费额度）═══
  dict(n='策略·company：免费可用 ⇒ 照常落免费池', task_type='core', cwd=CO, policy=CO_POLICY,
       want=dict(upstream='codebuddy-code', model='hy4flash-free', policy='company-no-personal-spend')),
- dict(n='策略·company：免费池全挂 ⇒ 直接 Claude，⛔ 不落 T1–T4', task_type='core', cwd=CO, policy=CO_POLICY,
+ dict(n='策略·company：免费池全挂 ⇒ 直接 Codex gpt-6.2-sol，⛔ 不落 T1–T4', task_type='core', cwd=CO, policy=CO_POLICY,
       cooldowns=COOL_ALL_FREE, no_paid_probe=True,
-      want=dict(upstream='claude', model='claude-sonnet-5', thinking='max', channel='paseo')),
- dict(n='策略·company：显式 --thinking low 落 Claude 时不被覆盖', task_type='core', cwd=CO, policy=CO_POLICY,
-      cooldowns=COOL_ALL_FREE, thinking='low', want=dict(upstream='claude', thinking='low')),
- dict(n='策略·company：免费条目冷却（冷却的不算免费）⇒ Claude', task_type='core', cwd=CO, policy=CO_POLICY,
-      cooldowns={HY3: DT(2099, 1, 1), JOYK: DT(2099, 1, 1)}, free_probes=[], no_paid_probe=True,
-      want=dict(upstream='claude', model='claude-sonnet-5')),
+      want=dict(upstream='codex', model='gpt-6.2-sol', thinking='xhigh', channel='paseo')),
+ dict(n='策略·company：显式 --thinking low 落 Codex 时不被覆盖', task_type='core', cwd=CO, policy=CO_POLICY,
+      cooldowns=COOL_ALL_FREE, thinking='low', want=dict(upstream='codex', thinking='low')),
+ dict(n='策略·company：免费条目冷却（冷却的不算免费）⇒ Codex', task_type='core', cwd=CO, policy=CO_POLICY,
+      cooldowns=COOL_ALL_FREE, free_probes=[], no_paid_probe=True,
+      want=dict(upstream='codex', model='gpt-6.2-sol')),
  dict(n='策略·company：显式 --model hy4flash-free（免费，不给 provider）⇒ 允许', task_type='core', cwd=CO, policy=CO_POLICY,
       model='hy4flash-free', want=dict(upstream='codebuddy-code', model='hy4flash-free')),
- dict(n='策略·company：显式 --model hy4flash-free 但它不可用 ⇒ 落 Claude，⛔ 探付费', task_type='core', cwd=CO, policy=CO_POLICY,
-      model='hy4flash-free', unavailable=[HY3], no_paid_probe=True, want=dict(upstream='claude')),
+ dict(n='策略·company：显式 --model hy4flash-free 但它不可用 ⇒ 落 Codex，⛔ 探付费', task_type='core', cwd=CO, policy=CO_POLICY,
+      model='hy4flash-free', unavailable=[HY3], no_paid_probe=True, want=dict(upstream='codex')),
  dict(n='策略·company 内的软链指向盘外 ⇒ 按字面路径照样命中', task_type='core', cwd='/home/u/company/projects/ext', policy=CO_POLICY,
-      symlinks={'/home/u/company/projects/ext': '/Volumes/data/ext'}, cooldowns=COOL_ALL_FREE, want=dict(upstream='claude')),
+      symlinks={'/home/u/company/projects/ext': '/Volumes/data/ext'}, cooldowns=COOL_ALL_FREE, want=dict(upstream='codex')),
  dict(n='策略·盘外软链指进 company ⇒ 按物理路径命中', task_type='core', cwd='/tmp/link-app', policy=CO_POLICY,
-      symlinks={'/tmp/link-app': '/home/u/company/projects/app'}, cooldowns=COOL_ALL_FREE, want=dict(upstream='claude')),
+      symlinks={'/tmp/link-app': '/home/u/company/projects/app'}, cooldowns=COOL_ALL_FREE, want=dict(upstream='codex')),
  dict(n='策略·company：显式火山 v4.1 ⇒ 策略拦下', task_type='core', cwd=CO, policy=CO_POLICY,
       provider='volcengine-coding', model='deepseek-v4.1-flash', block='policy', no_paid_probe=True),
  dict(n='策略·company：显式 TRAE（花积分）⇒ 策略拦下', task_type='core', cwd=CO, policy=CO_POLICY,
       provider='trae-cn', model='trae/GLM-5.3-Flash', block='policy', no_paid_probe=True),
- dict(n='策略·company：显式 JoyCode 免费条目 ⇒ 允许', task_type='core', cwd=CO, policy=CO_POLICY,
-      provider='joycode', model='joycode/JoyAI-Code-1.6', want=dict(upstream='joycode')),
+ dict(n='策略·company：显式 Codex ⇒ 允许（2026-12-10 起）', task_type='core', cwd=CO, policy=CO_POLICY,
+      provider='codex', model='gpt-6.2-sol', want=dict(upstream='codex', model='gpt-6.2-sol')),
  dict(n='策略·company：显式 Claude ⇒ 允许', task_type='core', cwd=CO, policy=CO_POLICY,
       provider='claude', model='claude-opus-5', want=dict(upstream='claude', model='claude-opus-5')),
  dict(n='策略·company：显式 cb 不给 model、免费档冷却 ⇒ 收尾兜底拦下（⛔ 落 cb 付费 glm）', task_type='core', cwd=CO,
-      policy=CO_POLICY, provider='codebuddy-code', cooldowns={HY3: DT(2099, 1, 1)}, block='policy', no_paid_probe=True),
- dict(n='策略·company：review ⇒ ⛔ codex，落免费异族审查档', task_type='review', scope='small', cwd=CO, policy=CO_POLICY,
-      review_probes=[HY3], no_paid_probe=True,
-      want=dict(upstream='codebuddy-code', model='hy4flash-free', policy='company-no-personal-spend')),
- dict(n='策略·company：review 实施族是 Hy ⇒ 免费档就是 Hy（同族不跳，列表兜底只有一条）', task_type='review', scope='small', cwd=CO, policy=CO_POLICY,
-      impl_family='JoyAI', review_probes=[HY3], no_paid_probe=True, want=dict(upstream='codebuddy-code', model='hy4flash-free')),
+      policy=CO_POLICY, provider='codebuddy-code', cooldowns=COOL_ALL_FREE, block='policy', no_paid_probe=True),
+ dict(n='策略·company：review ⇒ 走 Codex 订阅额度（⛔ 不拿免费档凑数）', task_type='review', scope='small', cwd=CO, policy=CO_POLICY,
+      review_probes=[], no_paid_probe=True,
+      want=dict(upstream='codex', model='gpt-5.6-sol', channel='cli')),
+ dict(n='策略·company：review 实施族是 Hy ⇒ 仍走 Codex（审查硬例外，⛔ 不跳同族）', task_type='review', scope='small', cwd=CO, policy=CO_POLICY,
+      impl_family='JoyAI', review_probes=[], no_paid_probe=True, want=dict(upstream='codex', model='gpt-5.6-sol')),
  dict(n='策略·company：显式 --model 付费型号（不给 provider）⇒ 探活前就拦', task_type='core', cwd=CO, policy=CO_POLICY,
       model='deepseek-v4-flash', block='policy', no_paid_probe=True, probes=[]),
- dict(n='策略·company：review 免费档两条都探过且都不可用 ⇒ 审查通道不可用（⛔ Claude 审 Claude、⛔ 付费 glm 被策略拦不探）', task_type='review',
-      scope='small', cwd=CO, policy=CO_POLICY, ladder_unavailable=[HY3, 'joycode/joycode/JoyAI-Code-1.6'], review_channel_unavailable=True,
-      review_probes=[HY3, 'joycode/joycode/JoyAI-Code-1.6'], no_paid_probe=True),
+ dict(n='策略·company：review 免费档不可用 ⇒ 仍走 Codex（⛔ 不停在免费档）', task_type='review',
+      scope='small', cwd=CO, policy=CO_POLICY, ladder_unavailable=[HY3],
+      review_probes=[], no_paid_probe=True, want=dict(upstream='codex', model='gpt-5.6-sol')),
  dict(n='策略·非 company 目录 ⇒ 不生效，照常 T1', task_type='core', cwd='/home/u/AgentWorkspace/x', policy=CO_POLICY,
       cooldowns=COOL_ALL_FREE, want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash', policy=None)),
  dict(n='策略·~/company2（仅前缀相同）⇒ 不命中', task_type='core', cwd='/home/u/company2/x', policy=CO_POLICY,
@@ -253,19 +255,9 @@ CASES = [
  dict(n='策略·没有本地策略文件 ⇒ 与原行为一致', task_type='core', cwd=CO, cooldowns=COOL_ALL_FREE,
       want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash', policy=None)),
  dict(n='策略·company 根目录本身也命中', task_type='core', cwd='/home/u/company', policy=CO_POLICY, cooldowns=COOL_ALL_FREE,
-      want=dict(upstream='claude')),
+      want=dict(upstream='codex')),
  # ═══ 2026-10-10 GUI 桥接通道（JoyCode / TRAE）—— 型号 id 带命名空间，执行走 bridge_command 生成的 argv ═══
- dict(n='JoyCode：T0 第 2 位（hy4flash-free 冷却）', task_type='core',
-      cooldowns={HY3: DT(2099, 1, 1)},
-      want=dict(upstream='joycode', model=JOY, channel='cli', thinking=None, bridge_argv=JOY_ARGV + ['--model', 'JoyAI-Code-1.6'])),
- dict(n='JoyCode：algorithm 任务跳过（avoid 承 hy3 先例）', task_type='algorithm',
-      cooldowns={HY3: DT(2099, 1, 1)}, want_not_upstream='joycode'),
- dict(n='JoyCode：免费期过后无新鲜复核 ⇒ 退出免费池', task_type='core', when=JOY_AFTER,
-      cooldowns={HY3: DT(2099, 1, 1)}, want_not_upstream='joycode'),
- dict(n='JoyCode：过期后 7 天内复核 credit=0 ⇒ 仍免费', task_type='core', when=JOY_AFTER,
-      cooldowns={HY3: DT(2099, 1, 1)},
-      credit_records={f'joycode/{JOY}': {'credit': 0.0, 'verifiedOn': '2026-11-08'}},
-      want=dict(upstream='joycode', model=JOY)),
+ # 📜 JoyAI 于 2026-12-10 移出免费池 ⇒ T0 第 2 位用例已删除；它现在只能显式派发。
  # 🔴 2026-11-16：GLM-5.3 已被用户要求禁用（shim 层硬禁用 + 移出白名单）⇒ 付费型号夹具改用仍在白名单的 Kimi-K2.6
  dict(n='JoyCode 显式付费型号：走 cli，⛔ 不传思考档', task_type='core', provider='joycode', model='joycode/Kimi-K2.6',
       want=dict(upstream='joycode', channel='cli', thinking=None, bridge_argv=JOY_ARGV + ['--model', 'Kimi-K2.6'])),
@@ -335,76 +327,47 @@ CASES = [
  dict(n='火山显式放行且带 pi 前缀', provider='volcengine-coding', model='deepseek-v4-flash',
       task_type='core', want=dict(provider='pi/volcengine-coding', model='deepseek-v4-flash', channel='paseo')),
  # 阶梯类
- # 🔴 免费窗口已过但仍探活通过 ⇒ ⛔ 不当免费档用（费率未核），但**必须提示**
- #    实测背景：2026-09-11 记录的免费期已过，hy3 仍秒回 ⇒ 延期或已计费，两头都不能赌（📜 hy3 已于 2026-11-19 下线，夹具现用 hy4flash-free）。
- # 🔴 2026-09-29 T0 登记表化：窗口由条目自己的 freeUntil 推（⛔ 不再桩 promo_active）⇒ 用 when 取到期之后；
- #    COOL_NON_HY3 现只冷却 JoyAI（📜 hy3 下线、qfmodel 转付费后免费池只剩两条）。
- dict(n='免费窗口过期但仍探活通过 ⇒ 落 T1 且提示费率待核', task_type='core', when=JOY_PAST,
-      cooldowns=COOL_NON_JOY,
+ # 🔴 2026-12-10：免费池只剩 hy4flash-free；过期/核价/冷却全部按单条判。
+ dict(n='hy4 窗口(11-30)过期后无复核 ⇒ 落 T1 并提示费率待核', task_type='core',
+      when=HY4_EXPIRED, cooldowns={},
       want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash',
-                t0_free_unverified=[JOY])),
- # 🔴 2026-11-20 task-23：hy4 免费窗口（freeUntil=2026-11-30T23:29）过期后，若只有**窗口前**的
- #    复核记录（verifiedOn=2026-11-19 ≤ 11-30）⇒ t0_still_free 拒 ⇒ 退出 T0 并提示费率待核。
+                t0_free_unverified=['hy4flash-free'])),
  dict(n='hy4 窗口(11-30)过期后只有窗口前复核 ⇒ 退出 T0 落 T1 且提示待核', task_type='core',
-      when=HY4_EXPIRED, cooldowns=COOL_NON_HY3,
+      when=HY4_EXPIRED, cooldowns={},
       credit_records={HY3: {'credit': 0.0, 'verifiedOn': '2026-11-19'}},
       want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash',
                 t0_free_unverified=['hy4flash-free'])),
  # ⭐ 窗口过后复核过费率（catalog 已更新）⇒ 照常当免费档用
- dict(n='费率已复核（窗口过后、3 天内）⇒ T0 照常可用', task_type='core', when=DT(2026, 11, 4, 15),
-      cooldowns=COOL_NON_HY3,
-      credit_records={HY3: {'credit': 0.0, 'verifiedOn': '2026-11-01'}},
+ dict(n='hy4 费率已复核（窗口过后、3 天内）⇒ T0 照常可用', task_type='core', when=DT(2026, 12, 3, 15),
+      cooldowns={},
+      credit_records={HY3: {'credit': 0.0, 'verifiedOn': '2026-12-01'}},
       want=dict(upstream='codebuddy-code', model='hy4flash-free', thinking='max', t0_free_unverified=[])),
- # 🔴 2026-09-29 新增：**窗口内核的记录⛔不算过期后的复核** —— 它只证明「促销价是 0」。
- #    ⚠️ 旧规则下构造得出事故：hy3 的 catalog 记录是 09-24 面板截图 0.00x，到 10-01 仍在 7 天内 ⇒ 会把可能已计费的模型当免费再用一天（📜 该洞由窗口+年龄双闸门堵住，夹具现用 hy4flash-free）。
-# 🔴 2026-10-02 修（📜 历史依据，夹具现用 hy4flash-free）：这条用例曾在 10-01 的延期提交里**悄悄失去区分力** —— 当时只把 `when` 挪到新窗口之后、verifiedOn 仍是 09-24，
- #    可 09-24 距新窗口（10-31）已 37 天 > 7 天，「年龄闸门」单独就能拒掉它，⇒ 「窗口内核的不算」这条规则被拿掉也照样绿（注入验证抓出）。
- #    ⇒ 必须构造「**只有窗口规则能拒掉它**」的输入：verifiedOn 在窗口内（≤ 10-31）、且距 when ≤ 7 天（年龄闸门放行）。
- dict(n='窗口最后两天内核的 0.00x（11-05，JoyAI 窗口 11-06 止）⛔ 不算过期后复核 ⇒ 提示待核，落 T1', task_type='core',
-      when=JOY_PAST, cooldowns=COOL_NON_JOY,
-      credit_records={JOYK: {'credit': 0.0, 'verifiedOn': '2026-11-05'}},    # 距 when 仅 2 天 ⇒ 年龄闸门放行，只剩窗口规则
-      want=dict(model='deepseek-v4.1-flash', t0_free_unverified=[JOY])),
- # 🔴🔴 核实结果是「已计费」⇒ T0 **必须关闭** —— ⛔ 这是改名前那版的洞：
- #    原 rate_reverified 只判「核过且够新」，不判「结果仍为 0」⇒ 用户如实写下 0.5x 之后，
- #    闸门返回 True，把一个比 T1 贵 16 倍的模型当免费档用。
- #    ⭐ 最坏的是：这个后果由「用户做了正确的事（去核实）」触发。
- dict(n='核实结果=已计费 0.5x ⇒ T0 关闭并报告，⛔ 不当免费用', task_type='core', when=JOY_PAST,
-      cooldowns=COOL_NON_JOY,
-      credit_records={JOYK: {'credit': 0.5, 'verifiedOn': '2026-11-07'}},
-      want=dict(model='deepseek-v4.1-flash', t0_now_billed=[(JOY, 0.5)],
+ # 🔴 核实结果是「已计费」⇒ T0 **必须关闭**
+ dict(n='hy4 核实结果=已计费 0.5x ⇒ T0 关闭并报告，⛔ 不当免费用', task_type='core',
+      when=HY4_EXPIRED, cooldowns={},
+      credit_records={HY3: {'credit': 0.5, 'verifiedOn': '2026-12-01'}},
+      want=dict(model='deepseek-v4.1-flash', t0_now_billed=[('hy4flash-free', 0.5)],
                 t0_free_unverified=[])),
- # 🔴 反例：核实记录**太旧**（30 天前）⇒ ⛔ 不算复核 —— 这正是本次事故的形状：
- #    陈旧记录若算通过，已开始计费的型号会被当免费用（异构审 0911 #3 的「误开方向」）
- dict(n='核实记录过期（28 天前）⇒ ⛔ 不算复核，落 T1', task_type='core', when=DT(2026, 12, 5, 15),
-      cooldowns=COOL_NON_JOY,
-      credit_records={JOYK: {'credit': 0.0, 'verifiedOn': '2026-11-07'}},
-      want=dict(model='deepseek-v4.1-flash', t0_free_unverified=[JOY])),
- # 🔴 反例：有 credit 但**没有 verifiedOn** ⇒ ⛔ 不算复核
- dict(n='credit 无 verifiedOn ⇒ ⛔ 不算复核', task_type='core', when=JOY_PAST,
-      cooldowns=COOL_NON_JOY,
-      credit_records={JOYK: {'credit': 0.0}},
-      want=dict(model='deepseek-v4.1-flash')),
+ # 🔴 反例：核实记录太旧 ⇒ ⛔ 不算复核
+ dict(n='hy4 核实记录过期（14 天前、窗口后）⇒ ⛔ 不算复核，落 T1', task_type='core', when=DT(2026, 12, 15, 15),
+      cooldowns={},
+      credit_records={HY3: {'credit': 0.0, 'verifiedOn': '2026-12-01'}},
+      want=dict(model='deepseek-v4.1-flash', t0_free_unverified=['hy4flash-free'])),
+ # 🔴 反例：有 credit 但没有 verifiedOn ⇒ ⛔ 不算复核
+ dict(n='hy4 credit 无 verifiedOn ⇒ ⛔ 不算复核', task_type='core', when=HY4_EXPIRED,
+      cooldowns={},
+      credit_records={HY3: {'credit': 0.0}},
+      want=dict(model='deepseek-v4.1-flash', t0_free_unverified=['hy4flash-free'])),
  # ⭐ 反例：探活也不过 ⇒ ⛔ 不提示（没有「本可省钱」这回事）
  dict(n='免费档探活不过 ⇒ ⛔ 不提示（与窗口是否过期无关）', task_type='core', when=AFTER_EXPIRY, probe_ok=False,
-      cooldowns=COOL_NON_HY3,     # ⭐ 显式挡掉另两条（审查 r2：别只靠全局 probe_ok=False 顺带挡住它们）
-      want=dict(model='deepseek-v4.1-flash', t0_free_unverified=[])),
- # 🔴 T0 碰墙（探活不过）⇒ 必须落**同 provider** 的 T1，⛔ 不跨钱包（用户 2026-09-10）
+      cooldowns={}, want=dict(model='deepseek-v4.1-flash', t0_free_unverified=[])),
+ # 🔴 T0 碰墙（探活不过）⇒ 必须落**同 provider** 的 T1，⛔ 不跨钱包
  #    hy4 的形态是「允许你用但派发后静默停」，Paseo 抓不到明确错误 ⇒ 归 availability，
  #    ⛔ 不是「做砸」⇒ ⛔ 不许走质量/成本升档去换模型族。
- # ⭐ 免费池两条 ⇒ hy4flash-free 反复无响应**只跳过它自己**，⛔ 不连带其它免费条目
- dict(n='hy4flash-free 连续无响应 2 次 ⇒ 只跳过它，落下一个免费条目 JoyAI-Code-1.6', task_type='core',
+ dict(n='hy4flash-free 连续无响应 2 次 ⇒ 只跳过它，落 T1（免费池已无第二条第）', task_type='core',
       extra_failures=[{'tier': None, 'upstream': 'codebuddy-code',
                        'model': 'hy4flash-free', 'shape': 'no_response', 'count': 2}],
-      free_probes=[JOYK],                        # 🔴 死落点⛔不许再探一次活
-      want=dict(upstream='joycode', model=JOY, provider='joycode', thinking=None, channel='cli')),
- # ⏳ 2026-09-24 **待用户裁定**：affinity=cb 但 cb 已不在 v4.1-flash 池里 ⇒ 按「affinity 不改模型」
- #    的既有不变量回到轮换落火山 coding。⚠️ 与 09-10「⛔ 不要换 pi」字面冲突（见 SKILL §4 affinity 注释）。
- #    若用户选「留 cb 用 glm」，本条改断言 upstream='codebuddy-code', model='glm-5.3-flash'。
- dict(n='hy4flash-free 连续无响应 2 次 + JoyAI 也不可用 ⇒ 转 T1（affinity=cb 在 T1 主池无作用点）',
-      task_type='core', cooldowns={JOYK: DT(2099, 1, 1)},
-      extra_failures=[{'tier': None, 'upstream': 'codebuddy-code',
-                       'model': 'hy4flash-free', 'shape': 'no_response', 'count': 2}],
-      want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash')),
+      free_probes=[], want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash')),
  # 🔴🔴 缺省必须偏向【旧行为】：不带 shape 的历史失败**照样算做砸**
  #    ⛔ 否则「质量/成本升档唯一入口」会被整条清零（异构审 2026-09-10 #1）。
  dict(n='不带 shape 的旧失败 ⇒ 仍算做砸（缺省 bad_output）', task_type='core', free_off=True,
@@ -467,23 +430,18 @@ CASES = [
                    'volcengine-agent-plan/deepseek-v4.1-flash',
                    'bailian-token-plan/deepseek-v4.1-flash'},
       want=dict(upstream='volcengine-coding', model='glm-5.3-flash')),
- # ── T0 免费池（登记表驱动）── 优先级：hy4flash-free(1) > joycode/JoyAI-Code-1.6(2)（🔴 2026-11-19：hy3 下线、qfmodel 转付费移出）
+ # ── T0 免费池（登记表驱动）── 现在只有 hy4flash-free(1)；JoyAI 2026-12-10 移出
  #    📜 原 priority 1 的 OpenRouter Space Bunny 2026-10-06 下线（404）⇒ 条目已删
  dict(n='T0 默认落 priority 1：cb/hy4flash-free @max', task_type='core',
       free_probes=[HY3],
       want=dict(upstream='codebuddy-code', model='hy4flash-free', thinking='max',
                 provider='codebuddy-code', channel='paseo', free_cautions=[])),
- dict(n='hy4flash-free 冷却中 ⇒ 落 priority 2：joycode/JoyAI-Code-1.6（⛔ 冷却中的⛔不探活）', task_type='core',
+ dict(n='hy4flash-free 冷却中 ⇒ 免费池清零 ⇒ 进 T1（⛔ 不静默卡在 T0）', task_type='core',
       cooldowns={HY3: DT(2026, 9, 10, 18)},
-      free_probes=[JOYK],
-      want=dict(upstream='joycode', model=JOY, provider='joycode', thinking=None, channel='cli')),  # joycode 无思考档 ⇒ None
- #    📜 免费池两条（🔴 2026-11-19：hy3 下线、qfmodel 转付费移出）⇒ 「两条都不可用」= 直接进付费阶梯
- dict(n='hy4flash-free + JoyAI 都冷却 ⇒ 免费池清零 ⇒ 进 T1（⛔ 不静默卡在 T0）', task_type='core',
+      free_probes=[], want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash')),
+ dict(n='hy4flash-free + 历史 JoyAI 都冷却 ⇒ 免费池清零 ⇒ 进 T1', task_type='core',
       cooldowns={HY3: DT(2099, 1, 1), JOYK: DT(2099, 1, 1)},
       want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash')),
- dict(n='JoyAI + 显式 --thinking high ⇒ 仍⛔不传（该模型没有思考档）', task_type='core',
-      thinking='high', cooldowns={HY3: DT(2099, 1, 1)},   # ⚠️ hy4flash-free 是 priority 1，必须挡掉才轮到 JoyAI
-      want=dict(model=JOY, thinking=None)),
  # ⭐ 冷却记录**已过期** ⇒ ⛔ 不算阻断
  # 🔴 审查 A ❌2：T0 选中的落点 ⛔ 不在 §5 再探第二次（否则第二次失败会直接停，不试下一个免费条目）
  dict(n='T0 选中后 ⛔ 不再探第二次', task_type='core',
@@ -537,10 +495,10 @@ CASES = [
  dict(n='多模态任务 ⇒ 免费池无可接图条目 ⇒ T1', task_type='core', multimodal=True,
       free_probes=[], want=dict(model='deepseek-v4.1-flash')),
  # ⭐ 本任务里已在某免费落点做砸（有产出不合格）⇒ 只排除那一条
- dict(n='hy4flash-free 本任务已做砸 ⇒ 只跳过它，落 JoyAI-Code-1.6', task_type='core',
+ dict(n='hy4flash-free 本任务已做砸 ⇒ 只跳过它，落 T1（免费池已无第二条）', task_type='core',
       extra_failures=[{'tier': None, 'upstream': 'codebuddy-code', 'model': 'hy4flash-free',
                        'shape': 'bad_output'}],
-      free_probes=[JOYK], want=dict(model=JOY)),
+      free_probes=[], want=dict(upstream='volcengine-coding', model='deepseek-v4.1-flash')),
  # ⭐ 显式 provider ⇒ 只看同 provider 的免费条目（⛔ 不算冲突）
  dict(n='显式 --provider codebuddy-code ⇒ 只看 hy4flash-free', provider='codebuddy-code', task_type='core',
       free_probes=[HY3], want=dict(upstream='codebuddy-code', model='hy4flash-free')),
@@ -610,33 +568,36 @@ CASES = [
       want=dict(upstream='codex', model='gpt-5.6-sol', provider='codex', channel='cli')),
  # ═══ 2026-10-06 异构审 P1-3：codex 额度耗尽 ⇒ 降级阶梯【必须真的被调用】═══
  #    判据 = codex_exhausted_report() 返回非 None；阶梯条目见 SKILL 的 REVIEW_FALLBACK_LADDER。
- # ⭐ 实现在跑但不生效（只定义常量、没有调用点）正是本轮 P1-3 的病，这三条就是那个病的最小复现。
+ # ⭐ 2026-12-10：JoyAI 移出阶梯，现役阶梯 = hy4flash-free → glm-5.3-flash。
  dict(n='codex 额度耗尽 ⇒ 降到阶梯第 1 档 hy4flash-free（异族）', task_type='review', scope='small',
       codex_exhausted='DeepSeek',
       want=dict(upstream='codebuddy-code', model='hy4flash-free')),
- dict(n='codex 额度耗尽 + 第 1 档探活不过 ⇒ 顺延到 JoyAI（⛔ 不许停在第 1 档）',
+ dict(n='codex 额度耗尽 + 第 1 档探活不过 ⇒ 顺延到 glm-5.3-flash（⛔ 不许停在第 1 档）',
       task_type='review', scope='small', codex_exhausted='DeepSeek',
       ladder_unavailable={'codebuddy-code/hy4flash-free'},
-      want=dict(upstream='joycode', model='joycode/JoyAI-Code-1.6')),
- dict(n='codex 额度耗尽 + 实施族 = 阶梯两档的族 ⇒ 跳过同族落 glm（异构不变量）',
-      task_type='review', scope='small', codex_exhausted='JoyAI',
-      ladder_unavailable={'codebuddy-code/hy4flash-free'},
+      review_probes=[HY3, 'codebuddy-code/glm-5.3-flash'],
       want=dict(upstream='codebuddy-code', model='glm-5.3-flash')),
- dict(n='codex 额度耗尽 + 阶梯第 1 档（cb）是死族 ⇒ 跳到 JoyAI（死族 continue §2:720）',
+ dict(n='codex 额度耗尽 + 实施族 = Hy ⇒ 跳过 hy4，落 glm（异构不变量）',
+      task_type='review', scope='small', codex_exhausted='Hy(混元)',
+      review_probes=['codebuddy-code/glm-5.3-flash'],
+      want=dict(upstream='codebuddy-code', model='glm-5.3-flash')),
+ dict(n='codex 额度耗尽 + 阶梯第 1 档（cb）是死族 ⇒ 全阶梯不可用（⛔ 不拿同族凑数）',
       task_type='review', scope='small', codex_exhausted='DeepSeek',
-      dead_providers={'codebuddy-code'},
-      want=dict(upstream='joycode', model='joycode/JoyAI-Code-1.6')),
- dict(n='codex 额度耗尽 + 阶梯第 1 档是死族 ⇒ 跳过（⛔ 不探一个已知停用的 provider）',
+      dead_providers={'codebuddy-code'}, review_channel_unavailable=True),
+ dict(n='codex 额度耗尽 + 阶梯第 1 档是死族（joycode）⇒ 跳过，仍落 hy4',
       task_type='review', scope='small', codex_exhausted='DeepSeek',
-      dead_providers={'joycode'},
-      want=dict(upstream='codebuddy-code', model='hy4flash-free')),
+      dead_providers={'joycode'}, want=dict(upstream='codebuddy-code', model='hy4flash-free')),
  # 🔴 本地策略禁掉付费档（freePool=False）⇒ 阶梯两档都被 policy_allows 拦（§2:720 continue）⇒ 审查通道不可用
+ dict(n='策略·company 只许 claude、codex 未耗尽 ⇒ 审查降级被策略拦 ⇒ 停', task_type='review', scope='small',
+      cwd=CO, policy=CO_POLICY_NO_FREEPOOL, review_channel_unavailable=True,
+      review_probes=[], no_paid_probe=True),
  dict(n='codex 额度耗尽 + 本地策略只许 claude（freePool=False）⇒ 阶梯两档被策略拦 ⇒ 停', task_type='review', scope='small',
-      codex_exhausted='JoyAI', cwd=CO, policy=CO_POLICY_NO_FREEPOOL,
+      codex_exhausted='DeepSeek', cwd=CO, policy=CO_POLICY_NO_FREEPOOL,
       review_channel_unavailable=True),
  dict(n='codex 额度耗尽 + 阶梯全撞完 ⇒ 明确报「审查通道不可用」并停（⛔ 不拿同族凑数）',
-      task_type='review', scope='small', codex_exhausted='JoyAI',
-      ladder_unavailable={'codebuddy-code/hy4flash-free', 'joycode/joycode/JoyAI-Code-1.6', 'codebuddy-code/glm-5.3-flash'},
+      task_type='review', scope='small', codex_exhausted='DeepSeek',
+      ladder_unavailable={'codebuddy-code/hy4flash-free', 'codebuddy-code/glm-5.3-flash'},
+      review_probes=[HY3, 'codebuddy-code/glm-5.3-flash'],
       review_channel_unavailable=True),
  # ⚠️1 LAST_RESORT 的 provider 串也要断言（防未来把 claude 加进 PI_HOSTED 拼出 pi/claude）
  # ⚠️2 只给 provider、补出的默认 model 不可用 → 也要停
@@ -783,18 +744,18 @@ CASES = [
  dict(n='--free 放宽能力类 → algorithm ⇒ hy4flash-free 接', free=True, task_type='algorithm',
       want=dict(upstream='codebuddy-code', model='hy4flash-free', thinking='max')),
  # ⭐ 放宽是**按条目**的：hy3 冷却后，同样 avoid algorithm 的 qfmodel 也被放宽 ⇒ qfmodel 接
- dict(n='--free + algorithm + hy4flash-free 冷却 ⇒ 放宽后落 JoyAI', free=True, task_type='algorithm',
-      cooldowns={HY3: DT(2099, 1, 1)}, want=dict(model=JOY)),
+ dict(n='--free + algorithm + hy4flash-free 冷却已过期 ⇒ 放宽后仍落 hy4', free=True, task_type='algorithm',
+      when=DT(2026, 9, 10, 19), cooldowns={HY3: DT(2026, 9, 10, 18)}, want=dict(model='hy4flash-free')),
  dict(n='--free 遇物理不可用（全池冷却）→ 停止', free=True, task_type='core',
       free_off=True, free_unavailable=True, free_probes=[]),
  # 🔴 --free ⛔ 不放宽物理不可用：多模态 ⇒ hy3/qfmodel 都接不了图 ⇒ 停（⛔ 不静默变付费）
  dict(n='--free + 多模态 → 停止（⛔ 能力放宽不含物理不可用）', free=True,
       task_type='algorithm', multimodal=True,
       free_unavailable=True, free_probes=[],
-      free_report=[(HY3, ['algorithm', 'multimodal']), (JOYK, ['algorithm', 'multimodal'])]),
+      free_report=[(HY3, ['algorithm', 'multimodal'])]),
  dict(n='--free + 全池探活不过 → 停止', free=True, task_type='core', probe_ok=False,
-      free_unavailable=True, free_probes=[HY3, JOYK],
-      free_report=[(HY3, ['probe_failed']), (JOYK, ['probe_failed'])]),
+      free_unavailable=True, free_probes=[HY3],
+      free_report=[(HY3, ['probe_failed'])]),
  dict(n='--free + review → 冲突停止', free=True, task_type='review', conflict_free_review=True),
  dict(n='--free --provider codebuddy-code → 不冲突走 T0', free=True,
       provider='codebuddy-code', task_type='core',
@@ -1000,7 +961,8 @@ for c in CASES:
     if 'review_probes' in c and REVIEW_PROBES != c['review_probes']:
         fails.append(f"{c['n']}: 审查降级探活 期望 {c['review_probes']} 实际 {REVIEW_PROBES}")
     if c.get('no_paid_probe'):   # 🔴 本地策略：被拦之前⛔不许探付费落点（探活 = 真请求 = 花钱）
-        _paid = [p for p in PROBES + REVIEW_PROBES + FREE_PROBES if p not in (HY3, QFM, JOYK) and not p.startswith('claude/')]
+        _paid = [p for p in PROBES + REVIEW_PROBES + FREE_PROBES if p not in (HY3, QFM, JOYK)
+                 and not p.startswith(('claude/', 'codex/'))]
         if _paid: fails.append(f"{c['n']}: 🔴 策略生效时探活了付费落点 {_paid}")
     if 'free_report' in c and FREE_REPORT != c['free_report']:
         fails.append(f"{c['n']}: --free 逐条原因 期望 {c['free_report']} 实际 {FREE_REPORT}")

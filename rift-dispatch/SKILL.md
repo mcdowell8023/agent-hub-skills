@@ -21,8 +21,8 @@ argument-hint: "[--model <name>] [--thinking <level>] [--hub] [--worktree <path>
 
 | # | 规则 | 落点 |
 |---|---|---|
-| 0 | 🔴🔴 **本地用户策略压过一切**（2026-10-10，§3.2g） | 优先级 **本地策略 > 内置决策树（§2）> 模型自主**。派发前先跑 `python3 scripts/local-policy.py --cwd <工作目录>`：命中规则 ⇒ **只许**规则 `allow` 里的落点（例：公司目录只用 Claude + 此刻确实免费的免费池），免费池拿不到 ⇒ 跳过付费阶梯直接走规则的 `fallback`；⛔ 连探活都不碰付费落点（探活 = 花钱）。规则文件在仓库外（`~/.config/rift-dispatch/policy.local.json`），⛔ 不进仓库；没有文件 ⇒ 下面 1–4 照常 |
-| 1 | **便宜优先，逐级升档** | 免费池（**`FREE_POOL` 登记表**：**hy4flash-free**@max → joycode/JoyAI-Code-1.6（⭐ 2026-11-16 已实证 0x——配额耗尽仍出 token；🔴 2026-11-19 用户 /model 面板：**cb 免费只剩 hy4flash-free，hy3 已不在清单**（此前探活成功=服务端对旧 id 静默别名路由的假绿），**qcn 无免费档**（qfmodel 0.10x）⇒ qfmodel 移出），逐条按条目判；📜 下线史：Space Bunny 10-06、hy3/qfmodel 11-19）先试 → 付费从 **`deepseek-v4.1-flash`**（火山两套餐 + 百炼；🔴 **cb 上改用同档 `glm-5.3-flash` 0.06x** —— 09-24 cb 的 v4.1 涨到 0.11x）起步 → `deepseek-v4-flash`（0.17x）→ `qwen3.8-max` → `kimi-k3-1`（1.62x）。⛔ **每一级【质量/成本升档】的唯一入口是「上一档已在本任务做砸过一轮」**，理由里要写明哪一轮、砸在哪。写不出来不许升。⚠️ 这条⛔**不管【可用性换档】**——模型在所有 provider 都拿不到时允许向上换档（必须报告），见 §2 第 5 段。⚠️ 例外：`algorithm` / `perf` 两类从 `deepseek-v4-flash` 起步（⚠️ 依据比的是 v4-flash **对 glm**，⛔ 没比过现在的 T1 ⇒ **待补测**）。🔴 并发两类已改回 T1 起步 —— 4 臂拉丁方并发题 v4.1-flash 37.5 > v4-flash 30.5 |
+| 0 | 🔴🔴 **本地用户策略压过一切**（2026-10-10，§3.2g） | 优先级 **本地策略 > 内置决策树（§2）> 模型自主**。派发前先跑 `python3 scripts/local-policy.py --cwd <工作目录>`：命中规则 ⇒ **只许**规则 `allow` 里的落点（例：公司目录只用 Claude / Codex + 此刻确实免费的免费池），免费池拿不到 ⇒ 跳过付费阶梯直接走规则的 `fallback`（公司 fallback = Codex）；⛔ 连探活都不碰付费落点（探活 = 花钱）。规则文件在仓库外（`~/.config/rift-dispatch/policy.local.json`），⛔ 不进仓库；没有文件 ⇒ 下面 1–4 照常 |
+| 1 | **便宜优先，逐级升档** | 免费池（**`FREE_POOL` 登记表**：**hy4flash-free**@max（⭐ 2026-11-16 已实证 0x——配额耗尽仍出 token；🔴 2026-11-19 用户 /model 面板：**cb 免费只剩 hy4flash-free，hy3 已不在清单**；**qcn 无免费档**（qfmodel 0.10x）⇒ qfmodel 移出），逐条按条目判；📜 下线史：Space Bunny 10-06、hy3/qfmodel 11-19、JoyAI 12-10；⭐ **opencode 免费池不写死清单**，派发时实时读（`scripts/opencode-free-models.sh`），由主脑按任务选）先试 → 付费从 **`deepseek-v4.1-flash`**（火山两套餐 + 百炼；🔴 **cb 上改用同档 `glm-5.3-flash` 0.06x** —— 09-24 cb 的 v4.1 涨到 0.11x）起步 → `deepseek-v4-flash`（0.17x）→ `qwen3.8-max` → `kimi-k3-1`（1.62x）。⛔ **每一级【质量/成本升档】的唯一入口是「上一档已在本任务做砸过一轮」**，理由里要写明哪一轮、砸在哪。写不出来不许升。⚠️ 这条⛔**不管【可用性换档】**——模型在所有 provider 都拿不到时允许向上换档（必须报告），见 §2 第 5 段。⚠️ 例外：`algorithm` / `perf` 两类从 `deepseek-v4-flash` 起步（⚠️ 依据比的是 v4-flash **对 glm**，⛔ 没比过现在的 T1 ⇒ **待补测**）。🔴 并发两类已改回 T1 起步 —— 4 臂拉丁方并发题 v4.1-flash 37.5 > v4-flash 30.5 |
 | 2 | 🔴 **按「要不要看得见」分通道，不是按工具分** | 🔴 **开发实施类 + 大审查 → Paseo；短任务 / 短审查 → `pi -p`；⭐ 审查（大/短审查）2026-10-06 起统一走 CLI `codex exec`（见 #4 与 §3.2c）**。⭐ **例外（2026-10-10）：GUI 桥接渠道（`joycode` / `trae-cn`）一律走桥接 CLI**（§3.2f）—— 它们没有 Paseo provider，可见性来自桌面 App 界面本身。判据是**规模**不是任务类型——Paseo 能看进度、中途干预、拿结构化状态；`pi -p` 跑完即退不堆 serve。⛔ **开发任务和大审查都不要走 `pi -p`**：它不进 Paseo agent 列表，你看不见也打不断（实测大审查走 `pi -p` 跑满 35 分钟零输出 ⚠️ 09-24 起**疑似 stdin 挂死**而非规模问题，见 §3.2b —— 当时未查 stdin，未复测） |
 | 3 | 🔴 **先判失败形态，再决定换什么** | **有产出但不合格** = `bad_output` ⇒ 走【质量/成本升档】（可换模型族）。**没产出**（静默停 / 唤不醒 / 探活不过）= `no_response` ⇒ 走【可用性】：**留在同 provider 降到下一档**，⛔ 不算做砸、⛔ 不跨钱包。⚠️ hy4 经常「碰墙」——允许你用但派发后静默停，**Paseo 抓不到明确错误** ⇒ ⛔ 别把它当成模型能力问题 |
 | 4 | 🔴 **审查的硬约束是「异构」** | ⛔ **评审模型族 ≠ 实施模型族**（全局红线 #8），是**不变量**，不是针对某个模型的禁令。🔴 **含主会话：主会话就是 Claude，我自己写的东西不得派 `claude/*` 去审**。族对照表见 routing §5。⭐ **未显式指定时**默认 **`codex`**（⭐ 2026-10-06 起；模型取 `~/.codex/config.toml` 的 `model`，实测 `gpt-5.6-sol`，可用 `RIFT_REVIEW_MODEL` 覆盖；⛔ 不是「不可覆盖」，显式换 provider 会报冲突）。⚠️ **通道统一走 CLI** `codex exec`（大/短审查同通道——Paseo 的 codex provider `out of credits`，⛔ copilot 全族 2026-10-06 已死）。🔴 codex 撞额度 ⇒ 按 §3.2c 降级阶梯换异族，**显式记录并告知用户** |
@@ -64,7 +64,7 @@ bash $S/cb-probe.sh hy4flash-free                    # 兼容 shim：只探 cb
 | 信号 | 判定 | 动作 |
 |---|---|---|
 | cb「使用量已超出频率限制，将在 HH:MM:SS 重置」 | 额度 | 换下一个免费条目；冷却到该时刻 |
-| 🔴 codex stderr `ERROR: Your workspace is out of credits.`（rc=1，2026-10-06 实测原文；同类签名 `usage limit` / 401 / 429，大小写不敏感） | 额度耗尽（⭐ **通道级**，codex 全家不可用，⛔ 不是模型级） | 按 §3.2c 降级阶梯换**异族**落点（hy4flash-free → JoyAI-Code-1.6 → glm-5.3-flash），落点写冷却 +1h，**显式记录并告知用户**（⛔ 不许悄悄换）；⛔ 不许回落 claude 族（主会话）或 copilot 族（已死） |
+| 🔴 codex stderr `ERROR: Your workspace is out of credits.`（rc=1，2026-10-06 实测原文；同类签名 `usage limit` / 401 / 429，大小写不敏感） | 额度耗尽（⭐ **通道级**，codex 全家不可用，⛔ 不是模型级） | 按 §3.2c 降级阶梯换**异族**落点（hy4flash-free → glm-5.3-flash），落点写冷却 +1h，**显式记录并告知用户**（⛔ 不许悄悄换）；⛔ 不许回落 claude 族（主会话）或 copilot 族（已死） |
 | Paseo 下 cb 新会话零产出 / 唤不醒 | ⚠️ 先别定性 | **先 CLI 探活**（上面那条就是这样查出来的），⛔ 别直接归因 provider |
 | OpenRouter `429` | 额度（20 次/分 · 50 次/天，北京 08:00 重置） | 换下一个；冷却到 `X-RateLimit-Reset`，没有就 +1h |
 | OpenRouter `402` | 余额为负 | **停用这一条 24h 并报告用户**，继续试下一个免费条目（⛔ 不中止整个派发） |
@@ -116,7 +116,7 @@ n=1 时「全部失败」就是「这一个失败」，⛔ 推不出通道有问
 ⚠️ **cb 的 hy 系**是**每日赠额**⛔非连续免费期 —— **不回复 = 当日赠额已用完**，须主动换。
 📜 旧规则（Space Bunny 还活着时）：「迟迟不回⛔ 不能当成耗尽，先看有没有 429 / 探活」——
 它的额度耗尽是明确 429（OpenRouter 20 次/分 · 50 次/天）、且本来就慢（实测 150–400s/题）。
-🔴 免费池（11-19 起）= **cb 的 hy4flash-free** + **joycode/JoyAI-Code-1.6**；qcn 无免费档。⚠️ 免费档都**有限额**：cb 免费撞限额（429 / 无响应）时用 rsw 切号恢复（前提多账号已配），JoyAI 0x 不占积分不存在限额问题。
+🔴 **自动 T0 免费池（11-19 起）= cb 的 hy4flash-free**；qcn 无免费档。⚠️ **cb 免费档有限额**（429 / 无响应基本=限额）：命中限额时先用 `scripts/rsw-rotate.sh --apply` 自动切号并探活；切号是恢复，不是免冷却借口，当轮写「限额 → 切号 <槽>」。**opencode** 是**动态免费源**：⛔ 不写死模型清单，派发时 `scripts/opencode-free-models.sh` 实时列候选，由主脑按任务选；它**不自动进 T0**，避免清单漂移把选择逻辑写死。
 🔴 **判据永远是探活 + `promo_active`，⛔ 不是面板上的 `x0.00`** —— 那是价格；
 赠额耗尽后价格仍显示 0，表现是**排队 / 不回复**而⛔不是报错。
 ⭐ **T0 是一张登记表（`FREE_POOL`，2026-09-29 起）**—— 新增 / 下线免费模型**⛔ 不改挑选逻辑**，改的都是数据：
@@ -147,7 +147,7 @@ SKILL §2 `FREE_POOL` + catalog `freePool` 条目（二者 consistency §3o 逐�
 | 参数 | 解析方式 | 默认 |
 |---|---|---|
 | `--model <name>` | 短名或完整 model ID（映射见 catalog `shortNames`） | 自动推荐 |
-| `--thinking <level>` | minimal / low / medium / high / xhigh / max | 按模型定：免费条目取 `FREE_POOL.thinking`（**`hy4flash-free`→`max`**（承 hy3 先例，同为 Hy 族免费档；⛔ 尚无独立实测）· joycode/JoyAI-Code-1.6 不传），付费档→`xhigh`（routing §4）。**有思考档的三条通道都必须传** |
+| `--thinking <level>` | minimal / low / medium / high / xhigh / max | 按模型定：免费条目取 `FREE_POOL.thinking`（**`hy4flash-free`→`max`**（承 hy3 先例，同为 Hy 族免费档；⛔ 尚无独立实测）；opencode 动态候选按 `thinkingOptionIds` 处理），付费档→`xhigh`（routing §4）。**有思考档的三条通道都必须传** |
 | `--hub` | 标记 | 否（本地） |
 | `--worktree <path>` | 路径 | 当前目录 |
 | `--provider <name>` | 强制指定 provider | 按 model 自动选 |
@@ -255,7 +255,7 @@ def bridge_command(upstream, model, thinking):
     return argv + (['--thinking', thinking] if thinking is not None else [])
 # 🔴🔴 **本地用户策略（最高优先级，2026-10-10，§3.2g）** —— 规则放在仓库外 `~/.config/rift-dispatch/policy.local.json`，
 #    ⛔ 永不进仓库；文件不存在 ⇒ None（行为与之前完全一致）；文件存在但读不出 ⇒ load_local_policy 自己报错停（fail closed）。
-#    用户要求：公司目录下只许 Claude 与免费池，不花个人付费额度
+#    用户要求：公司目录下只许 Claude / Codex 与免费池，不花个人付费额度；免费池后第一优先 Codex（2026-12-10 m24494）
 LOCAL_POLICY = load_local_policy()                  # 实现：`python3 scripts/local-policy.py --cwd <dir>`
 def path_under(path, root):
     return path == root or path.startswith(root.rstrip('/') + '/')
@@ -377,7 +377,6 @@ REVIEW_DEFAULT_MODEL    = codex_config_model()
 #    ⛔ 硬不变量：评审族 ≠ 实施族（routing §5）—— 若实施本身就是 Qwen / Hy / GLM 族，
 #    同族的档⛔跳过，取下一档。⛔ 不许回落 claude 族（主会话）；⛔ 不许回落 copilot 族（全族已死）。
 REVIEW_FALLBACK_LADDER  = [('codebuddy-code', 'hy4flash-free'),   # 免费（cb 唯一免费档，11-19 用户面板），Hy(混元) 族
-                           ('joycode', 'joycode/JoyAI-Code-1.6'),  # 免费（0x 实证 11-16）⭐ id 必须带命名空间（⛔ 裸名会被白名单拦）
                            ('codebuddy-code', 'glm-5.3-flash')]  # ⚠️ **付费 0.06x**（⛔ 不是免费），GLM 族
 CODEX_EXHAUSTED_RX      = r'out of credits|usage limit|HTTP 401|HTTP 429'  # 判 codex 额度耗尽的签名（大小写不敏感；2026-10-06 实测原文含 'out of credits'）
 # 🔴 锚定纪律（2026-10-06 异构审 P1-2）：⛔ **不许写裸 `401|429`** —— codex 正常输出里就有
@@ -479,19 +478,7 @@ FREE_POOL = [
    # avoid perf：⭐ 2026-10-02 agent 自行定下（⛔ 非待决，改回只需删这一项）—— perf 无任何模型的实测；推导：付费阶梯对 perf 跳过 T1、
    #    从 T2 起步（见 ENTRY），比 T1 还弱的免费模型更不该接（审查 r2 也指出只挡 algorithm 会让 perf 落到它）；
    #    架构题（Kafka 34.0 / 35.5）与其余臂同档 ⇒ ⛔ 不扩大到 architecture
-  {'upstream': 'joycode', 'model': 'joycode/JoyAI-Code-1.6', 'priority': 2,
-   'freeUntil': '2026-11-06T23:59', 'thinking': None, 'multimodal': False,
-   # ⭐ 2026-10-10 接入（GUI 桥接，§3.2f）：JoyCode 模型菜单标 0x；用户账号「团队版（限免）有效期至 2026年11月6日」（用户截图）。
-   #    🔴 给了明确截止 ⇒ 不走 ⑬ 的计费探测；过期后由 t0_still_free 把关（窗口之后 7 天内核到 credit=0 才续用，否则自动退出）。
-   #    🔴 2026-11-16：1.5 已从模型目录消失，条目 id 改为 1.6；`freeUntil` 名义上仍是过去的日期，但 creditRecord 已于
-   #       2026-11-16 用「配额耗尽仍可用」判别法复核 credit=0.0（remain=-20 时 1.6 连跑 3 次全部出 token、Δ=0，
-   #       Kimi/MiniMax/Doubao/GLM-5.3 四个全部 insufficient_quota）⇒ t0_still_free 通过，1.6 可当免费档用。
-   #       ⛔ 别只看 Paseo 的 `CostUsd $0.00` —— 那是 Paseo 对自定义 provider 的恒零记账，不是 JoyCode 积分证据。
-   'avoidTaskTypes': {'algorithm', 'perf', 'architecture'}, 'cautionTaskTypes': set(),
-   # avoid 三项照 hy3 先例：⛔ 还没有盲评数据，先保守。caution 不写 review：review 在 §3 就分流走了，到不了 T0。
-   'retainsData': True, 'allowInSensitiveWorkspace': True},
-   # retainsData：prompt 进 JoyCode（京东）服务端任务存储。
-   # ⭐ allowInSensitiveWorkspace=True：用户 2026-10-10 确认 JoyCode 可以接公司目录的任务。
+
 ]
 # 🔴 没有思考档的模型 ⇒ 收尾 thinking 置 None、build_settings ⛔ 不写 thinkingOptionId
 #    （⛔ 否则收尾的 `thinking or default_thinking(model)` 会给它补一个 xhigh）
@@ -899,7 +886,7 @@ if task_type == 'review':
         _cx = (review_impl_family(), f"本地策略 {policy_rule['id']}：⛔ {upstream}（付费）")   # 走同一条降级阶梯
     if _cx is not None:
         _impl_family, _detail = _cx
-        for _prov, _mid in REVIEW_FALLBACK_LADDER:   # ① codebuddy-code/hy4flash-free ② joycode/JoyAI-Code-1.6
+        for _prov, _mid in REVIEW_FALLBACK_LADDER:   # ① codebuddy-code/hy4flash-free ② codebuddy-code/glm-5.3-flash
             if not policy_allows(policy_rule, _prov, _mid):
                 continue                             # 🔴 本地策略：⛔ 付费档连探活都不许（探活 = 花钱）
             if family_of(_prov, _mid) == _impl_family:
@@ -962,7 +949,7 @@ elif model is None:
             upstream, model, t0_probed = u, m, True
             thinking = explicit_thinking if explicit_thinking is not None else e['thinking']
             #          ↑ ⛔ 用 `is not None`，⛔ 不用 `or`（见第 1 段）；条目 thinking 为 None ⇒ 该模型无思考档
-            # 🔴 2026-10-06：现役免费条目（hy3 / qfmodel；10-10 加 joycode）的 `cautionTaskTypes` 都是空集
+            # 🔴 2026-10-06：现役免费条目的 `cautionTaskTypes` 都是空集（当前自动 T0 只剩 hy4flash-free）
             #    —— 唯一的非空值原本挂在 Space Bunny 上（D3 的 concurrency_impl 提醒），它已下线
             #    ⇒ 本分支当前构造不出来。⚠️ 一旦有免费条目的 cautionTaskTypes 非空，必须删掉本行的
             #    pragma 并补用例（由 consistency-check §3m-bis 守着）。
@@ -1100,7 +1087,14 @@ if upstream is None:
         # ⛔ 记 (from, to, why) 三元组 —— 只记 to 的话，§7 打不出「原档位 → 逐级」那句话，
         #    「必须报告」就会变成假实现（0909 第 4 轮审查）。
         availability_escalations.append((prev, model, 'unavailable'))
-    if landed is None:
+    if landed is None and policy_rule is not None:
+        # 🔴 本地策略命中时，显式免费型号也不许掉进 LAST_RESORT 烧 Claude 额度：
+        #    公司策略的 fallback 是 Codex（2026-12-10 m24494），先落它。
+        _fb = policy_rule.get('fallback') or dict(zip(('upstream', 'model', 'thinking'), LAST_RESORT))
+        upstream, model = _fb['upstream'], _fb['model']
+        thinking = explicit_thinking if explicit_thinking is not None else _fb['thinking']
+        warn(f"本地策略 {policy_rule['id']}：显式型号无可用落点 ⇒ 落 fallback {upstream}/{model}")
+    elif landed is None:
         # 🔴 阶梯到顶仍拿不到 ⇒ LAST_RESORT。⛔ 这是「不能不干活」压过「省 Claude 额度」的唯一场景。
         lr_up, lr_model, lr_thinking = LAST_RESORT
         model_before_lr = model                  # ⛔ 先存，下面会被覆盖
@@ -1232,7 +1226,7 @@ copilot 凭据被删、Paseo codex provider 撞额度后，Paseo 侧没有可用
 可见性降级为「后台跑 + 输出落文件 + 完成后回读」。若将来 Paseo codex 恢复额度，再按「要不要看得见」把大审查升回 Paseo。
 
 模型侧不变：审查⛔用同族；⭐ 默认 `codex`（CLI；模型取 `~/.codex/config.toml` 的 `model`，实测 `gpt-5.6-sol`，
-`RIFT_REVIEW_MODEL` 可覆盖）。codex 撞额度 ⇒ §3.2c 降级阶梯（hy4flash-free → JoyAI-Code-1.6 → glm-5.3-flash），显式告知用户。
+`RIFT_REVIEW_MODEL` 可覆盖）。codex 撞额度 ⇒ §3.2c 降级阶梯（hy4flash-free → glm-5.3-flash），显式告知用户。
 
 ### 📌 派发路径用例 —— 🔴 **这张表有可执行测试**
 
@@ -1246,9 +1240,9 @@ copilot 凭据被删、Paseo codex provider 撞额度后，Paseo 侧没有可用
 
 | 输入 | 期望结果 |
 |---|---|
-| `core` 任务，hy3 / qfmodel 都冷却 | ⭐ 落 T0 第 3 位 `joycode/JoyAI-Code-1.6`（0x 已于 2026-11-16 实证），channel=`cli`，thinking=None，`bridge_argv` 带 `--model JoyAI-Code-1.6` |
-| `algorithm` 任务，hy3 / qfmodel 都冷却 | ⛔ 不落 joycode（avoid 同 hy3）|
-| JoyCode 免费期（11-06）之后、无窗口后复核 | ✅ 落 joycode（2026-11-16 已核 credit=0.0，见 catalog creditRecord）；复核过期后按 `t0_still_free` 自动退出 |
+| `core` 任务，hy4flash-free 冷却 | → 免费池清零，落 T1 `deepseek-v4.1-flash`；⛔ 不静默卡在 T0 |
+| `algorithm` 任务，hy4flash-free 冷却 | → T2 `deepseek-v4-flash`（avoid 三项）；`--free` 放宽后可落 hy4 |
+| JoyAI-Code-1.6 显式派发 | ✅ channel=`cli`，thinking=None，`bridge_argv` 带 `--model JoyAI-Code-1.6`；📜 2026-12-10 起不再进自动 T0 |
 | `--provider joycode --model joycode/GLM-5.3` | channel=`cli`，⛔ 不传思考档，argv `--model GLM-5.3` |
 | `--provider joycode --model GLM-5.3`（裸名） | ⛔ 白名单冲突 —— 必须带命名空间 |
 | `--provider trae-cn --model trae/GLM-5.3-Flash` | channel=`cli`，默认 xhigh ⇒ argv `--thinking xhigh`（=极高） |
@@ -1263,18 +1257,18 @@ copilot 凭据被删、Paseo codex provider 撞额度后，Paseo 侧没有可用
 | `--provider volcengine-coding --model deepseek-v4-flash` | ✅ 放行（豁免集） |
 | `--provider github-copilot --model gpt-5.5` | ⛔ **拦住**（copilot 全族 2026-10-06 进 `BLOCKED_MODELS`；凭据已删 ⇒ 全族不可用） |
 | `--provider deepseek --model deepseek-v4-pro` | ⛔ **拦住**（DISABLED_PROVIDERS） |
-| 默认任务，**免费池可用** | → `codebuddy-code` + **`hy3`** @ `max`（T0 priority 1，⛔ 还没进付费阶梯；📜 原 priority 1 的 Space Bunny 2026-10-06 下线删除） |
-| hy3 冷却中 / 探活不过 / 当日赠额耗尽 | → `qoderclicn` + **`qfmodel`**（priority 2，⛔ 不传 thinking） |
-| `concurrency_impl` 类，免费池可用 | → 落 hy3（它的 `cautionTaskTypes` 为空 ⇒ ⛔ 不产生提醒；📜 该弱点只属于已下线的 Space Bunny） |
-| `algorithm` / `perf` 类，免费池可用 | → hy3 / qfmodel 都 avoid ⇒ 付费 T2 `deepseek-v4-flash`；⭐ 带 `--free` 则放宽，落 hy3 |
-| 多模态任务 | → 免费池三条（hy3 / qfmodel / joycode）都接不了图（会被切到付费模型）⇒ 进付费阶梯；`--free` ⛔ 也不放宽 ⇒ 停止并报告 |
-| 默认任务，免费池三条都拿不到，0 次付费档做砸 | → `pi/volcengine-coding` + `deepseek-v4.1-flash`（T1 三池轮换首位：火山 coding → agent-plan → 百炼）🔴 **必须校验产出** |
+| 默认任务，**免费池可用** | → `codebuddy-code` + **`hy4flash-free`** @ `max`（T0 priority 1，⛔ 还没进付费阶梯） |
+| hy4flash-free 冷却中 / 探活不过 / 当日赠额耗尽 | → 免费池清零，落 T1 `deepseek-v4.1-flash`；⛔ 不静默卡在 T0 |
+| `concurrency_impl` 类，免费池可用 | → 落 hy4flash-free（它的 `cautionTaskTypes` 为空 ⇒ ⛔ 不产生提醒） |
+| `algorithm` / `perf` 类，免费池可用 | → hy4flash-free avoid ⇒ 付费 T2 `deepseek-v4-flash`；⭐ 带 `--free` 则放宽，落 hy4 |
+| 多模态任务 | → 免费池只 hy4flash-free、接不了图（会被切到付费模型）⇒ 进付费阶梯；`--free` ⛔ 也不放宽 ⇒ 停止并报告 |
+| 默认任务，免费池拿不到，0 次付费档做砸 | → `pi/volcengine-coding` + `deepseek-v4.1-flash`（T1 三池轮换首位：火山 coding → agent-plan → 百炼）🔴 **必须校验产出** |
 | T1 三池都拿不到 | → 同档替代 `glm-5.3-flash`（火山两套餐 / cb 三池），⛔ 不升 T2 |
 | 🔴 显式 `--provider codebuddy-code`，不给 model，落到 T1 | → `codebuddy-code` + **`glm-5.3-flash`**（同档换落点，`tier_substitutions` 留痕）—— 09-24 cb 的 v4.1 涨到 0.11x，已移出其池 |
 | 显式 `--provider codebuddy-code --model deepseek-v4.1-flash` | ✅ 照派（仍在白名单）—— 用户点名就尊重，价差用户自负 |
 | ⭐ 显式 `--provider codebuddy-code --model space-bunny`（Paseo 清单已登记） | ✅ 放行（10-02 起在 cb 白名单）→ `codebuddy-code` + `space-bunny` @ `xhigh`。⛔ **不进任何自动池**：cb 路由没评测过、折扣 10-07 到期、折后价未知 |
 | 同上，但 **Paseo 清单缺 `space-bunny`**（现状） | ⛔ **停止并报告**（`report_paseo_unlisted_model_and_stop`）—— 否则 Paseo 静默跑成 hy3。走 CLI（`codebuddy -p`）则放行 |
-| cb 路径任何落点（含 T0 的 `hy3`）而 Paseo 清单缺它 | ⛔ 同样停 —— 守卫对 cb 落点一视同仁，⛔ 不只管 `space-bunny` |
+| cb 路径任何落点（含 T0 的 `hy4flash-free`）而 Paseo 清单缺它 | ⛔ 同样停 —— 守卫对 cb 落点一视同仁，⛔ 不只管 `space-bunny` |
 | 走 Paseo 且落 cb，但**拉 Paseo 清单本身失败** | ⛔ 同样停（fail-closed），报告写「**无法确认清单**」；走 CLI 则不受影响（CLI 不查清单） |
 | 默认任务，免费档已跳过，**2 次付费档**做砸（T1、T2 均失败） | → T3 `qwen3.8-max` @ `pi/bailian-token-plan`（⚠️ 只此一池） |
 | T3 那**一个池拿不到** | → **可用性升档**到 T4 `kimi-k3-1`（⛔ 只许向上），并在 §7 报告。⛔ 本档已无同档替代 |
@@ -1905,8 +1899,8 @@ python3 -c "import json;d=json.load(open('.../joy.out'));print(d.get('ok'),d.get
 
 ```json
 {"rules": [{"id": "<规则名>", "when": {"workspaceUnder": ["~/<目录>"]},
-            "allow": {"upstreams": ["claude"], "freePool": true},
-            "fallback": {"upstream": "claude", "model": "claude-sonnet-5", "thinking": "max"},
+            "allow": {"upstreams": ["claude", "codex"], "freePool": true},
+            "fallback": {"upstream": "codex", "model": "gpt-6.2-sol", "thinking": "xhigh"},
             "reason": "<为什么>"}]}
 ```
 
@@ -1916,14 +1910,14 @@ python3 -c "import json;d=json.load(open('.../joy.out'));print(d.get('ok'),d.get
   （`promo_active` 或 `t0_still_free`；过期未复核的⛔不算，连探活都不许 —— 它可能已在收费）。
 - **卡点**（全部在**探活之前**，探活本身就是真请求 = 花钱）：
   ① §1 显式型号不在允许范围 ⇒ 停（`report_policy_blocked_and_stop`）；
-  ② §3 审查：默认 codex（付费）不允许 ⇒ 走降级阶梯，⛔ 付费档连探活都跳过；全部不可用 ⇒ 停（⛔ 拿同族 Claude 审 Claude）；
+  ② §3 审查：默认 codex（公司 Codex 允许 ⇒ 直接可用）；非公司策略若不允许 ⇒ 走降级阶梯，⛔ 付费档连探活都跳过；全部不可用 ⇒ 停（⛔ 拿同族 Claude 审 Claude）；
   ③ §4 免费池拿不到 ⇒ **整条付费阶梯 T1–T4 跳过**，直接落规则的 `fallback`（缺省 = LAST_RESORT）；显式给了别的 provider ⇒ 停；
   ④ §5 候选池 / 同档替代先按策略过滤再探活；
   ⑤ §6 收尾兜底：任何路径漏过来的都停（pipeline-test 用「拆掉 ①」的变异体证明它真能拦）。
 - **fail closed**：文件存在但读不出 / 结构不对 ⇒ `local-policy.py` exit 2 ⇒ **停止派发**，⛔ 当成没有策略放行。
 - **可见性**：§7 输出**每次**都打印「本地策略」一行（命中 X / 未命中 / 未找到文件）—— 文件丢了用户当场看得见。
 - **多机**：只在本机生效。⚠️ 在 Hub 上派发同一目录的任务，要先把这个文件同步过去（⛔ 不靠记性：Hub 上派发前同样先跑 `local-policy.py`）。
-- **审查质量**：命中「只许 Claude + 免费」类规则时，审查只能落免费异族模型（qfmodel / hy3），§7 要提示审查强度下降。
+- **审查质量**：命中「只许 Claude / Codex + 免费」类规则时，审查落 Codex（订阅额度）或免费异族模型（今仅 hy4flash-free），§7 要提示审查强度下降。
 
 ### 3.2h qoderclicn `-p` 不是纯文本通道 —— 2026-10-11
 
@@ -1979,6 +1973,63 @@ qoderclicn -p -w "$(mktemp -d)" --no-session-persistence -m Qwen3.8-Flash --tool
 - ⚠️ 整段编造靠上面的规则抓不到 ⇒ 批量产出要抽检：答案里的专有词能不能在输入里找到。
 
 **同类风险**：`codebuddy -p --tools ""`（§3.2c 的 ②③ 档）同为 agent CLI 的 print 模式，⚠️ **未验证**是否也有外壳注入；出现同类形态时按本节处理并回填。
+
+### 3.2i 动态免费通道：opencode（2026-12-10 用户定案）
+
+🔴 **opencode 的免费模型清单一直在变 ⇒ 本 skill 不写死任何 opencode 型号。**
+用户口径：*“opencode 与‘所有模型免费’——具体模型是一直在变的，所以没法写，让主脑模型自己处理。”*
+⇒ **主脑每次派发前实时读候选，按任务自己选**；`FREE_POOL` 里只保留 cb 的 hy4flash-free（它有明确限额和 rsw 切号）。
+
+**发现候选（只读，不派发）**：
+
+```bash
+S=~/AgentWorkspace/projects/skills/agent-hub-skills/rift-dispatch/scripts
+bash $S/opencode-free-models.sh            # JSON：id / name / thinkingOptions / defaultThinking
+bash $S/opencode-free-models.sh --plain    # 一行一个 id
+```
+
+- 只列**确实免费**的：`opencode/*`（opencode 自家免费档）与 `openrouter/*:free`；⛔ 不列 openrouter 的付费模型。
+- 2026-12-10 实测候选含 `opencode/hy4-flash-free`、`opencode/deepseek-v4.1-flash-free`、`opencode/mimo-v2.6-flash-free`、`opencode/big-pickle` 等 23 条；⚠️ 数量与名字每次都可能变，⛔ 不要背清单。
+
+**选择规则（主脑判断，⛔ 不按固定优先级写死）**：
+
+| 任务 | 建议 |
+|---|---|
+| 编码 / 修复 / 长上下文 | `opencode/hy4-flash-free` 或 `opencode/deepseek-v4.1-flash-free`（若候选里有） |
+| 快速分类 / 摘要 / 短审查 | 上下文小、速度快的 `opencode/*-free` 候选 |
+| 多模态 | 先看候选是否有 vision 能力；没有就走付费阶梯，⛔ 不硬塞 |
+| 候选全空 / 都不适合 | 走 `FREE_POOL` 的 hy4flash-free，再走 T1 付费阶梯 |
+
+**派发（Paseo 可见子会话）**：
+
+```bash
+# 1) 选一个 id（示例：不要照抄）
+M=opencode/deepseek-v4.1-flash-free
+# 2) Paseo 派发；provider 是 opencode，model 用完整 id
+paseo run --no-wait --provider opencode --model "$M" \
+  --title "[Dev] {任务} · oc-{缩写}" --json "{prompt}"
+```
+
+- 2026-12-10 实测：`paseo run --provider opencode --model opencode/deepseek-v4.1-flash-free` 成功创建并输出「可用」；agent idle 后归档。
+- `create_agent` 用 `provider: "opencode"`、`model: "<完整 id>"`；⛔ 不要套 `opencode/opencode/...` 双前缀（CLI 与 Paseo 的写法不同，按 `paseo provider models opencode` 的 `id` 原样传）。
+- `thinking`：只在候选的 `thinkingOptions` 含目标档时传；`opencode` 没有 modeId，⛔ 不要传 `modeId`。
+- 产出仍按 §5 收割；标题带 `oc-<模型缩写>`，台账记**实际 id**，⛔ 不记“opencode 免费模型”这种笼统名。
+
+### 3.2j cb 免费档撞限额 → rsw 自动切号（2026-12-10 用户定案）
+
+🔴 **只在「限额」时切**：cb 返回 429 / 重置时间，或派发后**无响应且探活确认限额**。⛔ 不是 `bad_output`，⛔ 不是所有 provider 都拿不到（那走可用性升档，见 §2 第 5 段）。
+
+```bash
+S=~/AgentWorkspace/projects/skills/agent-hub-skills/rift-dispatch/scripts
+bash $S/rsw-rotate.sh                 # 只读：列出候选与当前 effective，不切
+bash $S/rsw-rotate.sh --apply         # 真切：按 last_used 倒序试槽，试到第一个能出字的
+```
+
+- 脚本实时读 `rsw status codebuddy --json`，**不写死账号槽**；优先最近用过的槽，逐个 `rsw use` + `codebuddy -p --output-format json --model hy4flash-free` 探活。
+- 成功输出 `{"ok":true,"effective":"<槽>",...}`；全失败会恢复原 effective 并 `exit 1`，把每个槽的 `error` 原样带回。
+- Mac 2026-12-10 实测：effective 原为空且 warning 指向 `zh`，脚本切到 `173` 并探活通过。
+- Hub 同样有 `rsw`；派发前先 `rsw status codebuddy --json`，不要假设槽位与 Mac 相同。
+- 切号后：原账号进冷却；当轮记录写「限额 → 切号 <槽> → 探活 PASS」；⛔ 静默切号不写记录。
 
 ### 3.3 Hub 远程（`--hub`）
 

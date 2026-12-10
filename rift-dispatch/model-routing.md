@@ -19,9 +19,7 @@
 T0  免费档   按 FREE_POOL 的 priority 取第一个可用的（⭐ 登记表驱动，新增 / 下线免费模型⛔不改逻辑，只改数据，2026-09-29）
      ① cb/hy4flash-free @max                0.00x   🔴 2026-11-19 起 cb 唯一免费档（用户 /model 面板；hy3 已被服务端移出清单——此前探活成功=对旧 id 静默别名路由的假绿）；avoid 算法 / 性能 / 架构（承 hy3 先例）；⛔ 尚无独立盲评
                                                  ⚠️ x0.00 ≠ 无限（有限额）：429 / 请求无响应 ⇒ rsw 切号恢复（`rsw status` → `rsw use codebuddy <槽>`，工具 github.com/mcdowell8023/agent-switch），别急着升档
-     ② jd/joycode/JoyAI-Code-1.6 @none      **0x**    JoyCode v3 直连 shim（SKILL §3.2f，走 cli）；**2026-11-16 已实证 0x**（配额耗尽 remain=-20 时仍出 token、Δ=0）；avoid 算法 / 性能 / 架构；无思考档
      📜 ~~qcn/qfmodel~~                     0.10x   🔴 2026-11-19 移出免费池（qcn 无免费档，原 deepseek flash 0.10x）——付费按钱包规则仍可派
-        ⚠️ 2026-10-26 实测 App `models` 清单只剩 `JoyAI-Code-1.6`（1.5 已不在菜单）；⭐ **2026-11-16 已复核 1.6 = 0x**（配额耗尽 remain=-20 时仍出 token、积分 Δ=0）⇒ 可当免费池用
      📜 原 ① 的 or/stealth/space-bunny-alpha 2026-10-06 因 OpenRouter 下线（404）已删除，⛔ 不再探测 / 派发
               ↓ 逐条按【该条目】判（§2）：冷却中 / 本任务无响应或做砸 / 接不了多模态 / 能力 avoid / 过期未复核 / 探活不过
 T1  低价档   deepseek-v4.1-flash  @xhigh          付费档起步 —— 🔴 三池轮换：火山 coding · 火山 agent-plan · 百炼
@@ -68,7 +66,7 @@ hy4-preview                08-28 ~ 09-10 免费期已过；🔴 2026-09-15 用�
 hy3-x                      ⛔ 从来不是免费档（0.05x），无派发角色
 ```
 
-🔴 **2026-11-19 起免费池 = cb 的 hy4flash-free + joycode/JoyAI-Code-1.6**（hy3 下线、qfmodel 转付费 0.10x）；两条都失效 ⇒ T0 清零，默认落点变成 T1。
+🔴 **2026-12-10 起免费池只剩 cb 的 hy4flash-free**（hy3 下线、qfmodel 转付费、JoyAI 移出）；它失效 ⇒ T0 清零，默认落点变成 T1。
 🔴 「截止未公布」⛔ 不等于永久免费：免费一结束，模型照样答得动、只是开始扣费 ⇒ 靠探活里的计费探测兜
 （qcn `total_credits` > 0 / OpenRouter `usage.cost` > 0 ⇒ 已计费 ⇒ 冷却 24h 并报告；⛔ 读不到这两个字段也按「无法确认免费」处理——fail-closed；
 consistency §3o ⑬ 强制每个 None 条目都带这类探测，且只认探活脚本的【非注释代码】）。
@@ -100,7 +98,7 @@ consistency §3o ⑬ 强制每个 None 条目都带这类探测，且只认探�
 |---|---|---|---|
 | `codebuddy-code` | **`hy4flash-free`** | **0.00x** | ⭐ T0 免费池 priority **1**（🔴 2026-11-19 起接替 hy3；用户 /model 面板确认 cb 免费只剩这一条；thinking=max 承 hy3 先例，⛔ 无独立盲评） |
 | `qoderclicn` | ~~`qfmodel`~~ | ~~0.00x~~ → **0.10x** | 🔴 2026-11-19 移出免费池（qcn 无免费档）；付费派发按钱包规则仍可用。⚠️ ⛔ 不等于百炼版（09-24 第二轮显著更弱） |
-| `joycode` | **`joycode/JoyAI-Code-1.6`** | **0x** | ⭐ T0 免费池 priority **2**（2026-10-10 接入，`freeUntil` 名义停在 **11-06**）。⚠️ 2026-11-15 底座变更：IDE 已卸载，改走 `JoyCode.app` 本地 responses 代理 + `joycode-openai-shim.mjs`（SKILL §3.2f），⛔ 不是 Paseo provider ⇒ 只走 cli；无思考档。⭐ **2026-11-16 已实证 0x**：配额耗尽（remain=-20）后 1.6 连跑 3 次全部出 token、积分 Δ=0，同 provider 其余四个全部 `insufficient_quota` ⇒ `t0_still_free` 通过 |
+| `joycode` | **`joycode/JoyAI-Code-1.6`** | **0x** | 📜 2026-10-10 接入；**2026-12-10 移出自动 T0**（用户裁定，仅显式可派）。⚠️ 2026-11-15 底座变更：IDE 已卸载，改走 `JoyCode.app` 本地 responses 代理 + `joycode-openai-shim.mjs`（SKILL §3.2f），⛔ 不是 Paseo provider ⇒ 只走 cli；无思考档。11-16 配额耗尽实证 0x 仍在，但不再自动占用免费池。 |
 | `joycode` | `joycode/JoyAI-Code-1.6` · `Kimi-K2.6` · `MiniMax-M3` · `Doubao-Seed-2.0-pro` | 1.6 = **0x**；其余 0.4x–0.5x（扣 JoyCode 月积分 1 万，**已于 2026-11-16 耗尽**） | ⭐ 2026-10-10 起**显式可派**（`--provider joycode --model joycode/…`）；⛔ 不进任何自动池；无思考档。🔴 2026-11-16：`GLM-5.3` 用户要求禁用，已从白名单移除并在 shim 层硬禁用（返 400 `model_disabled`）；剩余三个因积分耗尽当前一律 `insufficient_quota` |
 | `trae-cn` | `trae/<20 个型号>`（GLM-5.3-Flash、DeepSeek-V4.1-Flash、Kimi-K3、Qwen3.8-Max …） | 0.06x–1.83x（扣 Trae 月积分，**随时段变**） | ⭐ 2026-10-10 起**显式可派**；⛔ 不进任何自动池。思考档按型号不同（TRAE_THINKING），派前用 `trae-dispatch.mjs models` 实时看倍率。🔴 2026-10-26 实测菜单 **23 项**（白名单仍 20）⇒ 新增 `Kimi-K3.1-Pro` / `MiniMax-M3.1-Flash` 未收录，⛔ 派前以 `models` 实时结果为准 |
 | 📜 `openrouter-free` | ~~`stealth/space-bunny-alpha`~~ | 0 | 🔴 2026-10-06 已下线（404）⇒ 条目删除、provider 移出白名单与 `PI_HOSTED`；⛔ 不再探测 / 派发 |
@@ -174,7 +172,7 @@ consistency §3o ⑬ 强制每个 None 条目都带这类探测，且只认探�
 
 🔴 **2026-09-29 起全部按【条目】判**（`FREE_POOL`，SKILL §2）：某条命中 ⇒ **只跳过那一条**，接着试下一条；
 两条都拿不到才进付费阶梯。⛔ 不再有「跳过整个 T0」的全局清单 —— 那张清单本来只对 hy3 有依据，
-套在 Space Bunny 上会白白放弃一个与 T1 同档的免费落点；cb 撞 429 也⛔不该连带跳过 qfmodel。（📜 下线史：Space Bunny 2026-10-06；hy3 / qfmodel 2026-11-19 —— 现役免费条目只剩 hy4flash-free / JoyAI-Code-1.6，规则不变。）
+套在 Space Bunny 上会白白放弃一个与 T1 同档的免费落点；cb 撞 429 也⛔不该连带跳过 qfmodel。（📜 下线史：Space Bunny 2026-10-06；hy3 / qfmodel 2026-11-19；JoyAI 2026-12-10 —— 现役免费条目只剩 hy4flash-free，规则不变。）
 ⚠️ ⛔ 这只决定「用不用某个免费落点」——**付费起步档另按 §6 / catalog `entryTier` 定**（`algorithm`/`perf` → T2，其余 T1）。
 
 ### 2.a 物理不可用 —— ⛔ `--free` 也不放宽
@@ -197,7 +195,7 @@ consistency §3o ⑬ 强制每个 None 条目都带这类探测，且只认探�
 | 条目 | avoid | 依据 |
 |---|---|---|
 | `hy4flash-free` | `algorithm` · `perf` · `architecture` | 承 hy3 先例（hy3 盲评 LRU 22 分；perf 无实测；`avoidFor: architecture-deep`）；⛔ hy4flash-free 自身无盲评 |
-| `joycode/JoyAI-Code-1.6` | `algorithm` · `perf` · `architecture` | 2026-10-10 接入，⛔ 尚无盲评数据 ⇒ 照 hy3 先例保守取三项（有分后再放宽） |
+
 | ~~`qfmodel`~~ | （已移出免费池） | 🔴 2026-11-19 起转付费 0.10x，avoid 表不再约束自动派发；历史依据：09-24 Qoder 版 LRU 19.5 / 23.2 |
 
 ### 2.c `--free` 的判定
@@ -619,8 +617,7 @@ copilot 全族已死 ⇒ Paseo 侧没有可用审查 provider。若将来 Paseo 
 |---|---|---|---|
 | 默认 | `codex`（模型取 config.toml） | GPT | 订阅额度 |
 | ① | `codebuddy-code/hy4flash-free` | Hy | 🔴 2026-11-19 起第 ① 档（cb 唯一免费档）；📜 原第 ① 档 qfmodel 已转付费 |
-| ② | `joycode/JoyAI-Code-1.6` | JoyAI | 0x 已于 2026-11-16 实证；📜 原第 ② 档 hy3 已下线 |
-| ③ | `codebuddy-code/glm-5.3-flash` | GLM | ⚠️ **付费 0.06x**（⛔ 不是免费）—— 10-06 探活通过 |
+| ② | `codebuddy-code/glm-5.3-flash` | GLM | ⚠️ **付费 0.06x**（⛔ 不是免费）—— 10-06 探活通过 |
 
 ⛔ 硬不变量：**评审族 ≠ 实施族**（实施是 Qwen / Hy / GLM 族时同族的档⛔跳过取下一档）；
 ⛔ 不许回落 claude 族（主会话就是 Claude，那是自审）；⛔ 不许回落 copilot 族（全族已死）。
@@ -683,7 +680,7 @@ copilot 全族已死 ⇒ Paseo 侧没有可用审查 provider。若将来 Paseo 
 ⚠️ **`concurrency` 仍要先判子类**——09-10 起两类的付费起步档相同（都是 T1）；`classify()` 产出的是
 `concurrency_diag` / `concurrency_impl`，⛔ 不是裸的 `concurrency`（裸值落空，付费起步档碰巧也是 T1）。
 📜 原 `cautionTaskTypes` 提醒来自 Space Bunny 的 concurrency_impl 弱点（用户 09-29 D3）；该模型 2026-10-06 下线后
-现役免费条目（hy4flash-free / joycode；📜 hy3 / qfmodel 2026-11-19 移出）的 `cautionTaskTypes` 都是空集 ⇒ 免费池不再产生提醒（字段与机制保留）。
+现役免费条目（仅 hy4flash-free；📜 hy3 / qfmodel 11-19、JoyAI 12-10 移出）的 `cautionTaskTypes` 都是空集 ⇒ 免费池不再产生提醒（字段与机制保留）。
 
 **多标签冲突裁决**：实现动词（"开发""写"）> 领域关键词（"并发""API"）> 修饰词（"优化""清理"）。
 
@@ -996,7 +993,7 @@ P2  审查硬例外（§5）                 模型**默认** codex（CLI；模�
                                    ⚠️ 显式非 codex provider 在 **P0 之前**就报 review 冲突；
                                    ⛔ 「不受 P0 约束」是**旧说法** —— 选出的组合照样过 validate()
      ⚠️ 通道统一 CLI：codex exec --skip-git-repo-check（大审查后台跑 + 输出落文件）；
-        codex 撞额度 ⇒ 降级阶梯 hy4flash-free → JoyAI-Code-1.6 → glm-5.3-flash（显式告知用户，⛔ 不许悄悄换）
+        codex 撞额度 ⇒ 降级阶梯 hy4flash-free → glm-5.3-flash（显式告知用户，⛔ 不许悄悄换）
 P3  ⚠️ Claude 模型可派不推荐         消耗订阅额度，建议留给主会话
 P4  运行环境约束                     --hub 时确认 provider 在 Hub 可用
 P5  免费档（§0 T0 + §2 按条目判）   FREE_POOL：hy3（免费至 10-31）> qfmodel（截止未公布）（📜 原 priority 1 的 Space Bunny 2026-10-06 下线）

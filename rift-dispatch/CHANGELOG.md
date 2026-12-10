@@ -1,5 +1,24 @@
 # Rift Dispatch — 变更记录
 
+## v11.20 (2026-12-10) — 免费池收敛为 hy4flash-free；公司策略免费后第一优先 Codex
+
+**起因**：用户 m24310 / m24494 —— 「rift-dispatch 也要更新」「公司需求允许 claude、codex 自己派发自己的模型，比如 terra / sol，应在免费池后的第一优先选项」。
+
+### 改动
+
+- **免费池**：JoyAI-Code-1.6 移出自动 T0（用户裁定；仍可显式派 `--provider joycode --model joycode/JoyAI-Code-1.6`）。现役自动免费池只剩 `codebuddy-code/hy4flash-free`；它拿不到 ⇒ 进 T1，不再有「第 2 条免费档」。
+- **公司本地策略**：`~/wb` 规则改为 `allow.upstreams = ['claude','codex']` + `freePool: true`，`fallback = codex/gpt-6.2-sol @ xhigh`。含义：免费池可用先用 hy4；免费池拿不到 ⇒ 跳过 T1–T4，直接 Codex；Claude/Codex 可显式派，`gpt-6.1-terra` 走 Codex 的显式型号。
+- **显式免费型号无落点**：本地策略命中时也走规则 `fallback`（Codex），⛔ 不再掉进 `LAST_RESORT` 烧 Claude 额度（§2 第 5 段）。非策略路径仍保持 LAST_RESORT。
+- **审查**：`REVIEW_FALLBACK_LADDER` 收敛为 `hy4flash-free → glm-5.3-flash`；公司策略允许 Codex，审查默认直接走 Codex 订阅额度，不再拿免费档凑数。
+- **catalog / routing**：删除 catalog `freePool`、`reviewChannel.fallbackLadder`、`entryTier.*.skipFreeEntries`、T0 表、评审阶梯里的 JoyAI 自动引用；保留显式 JoyCode 通道与历史说明（标「仅显式」）。`policy.local.example.json` 改成 Claude/Codex + Codex fallback。
+
+### 测试
+
+- `pipeline-test.py` **177 条全绿**（删掉 JoyAI 作为第 2 条免费档的用例，新增「公司策略只许 Claude、Codex 未耗尽 ⇒ 审查降级被拦」用例）。
+- `coverage-check.py` **335 行 100%**（0 未覆盖，1 行 unreachable-by-config）。
+- `consistency-check.py` ✅；`billing-test.py` 24 条 ✅；`local-policy-test.py` ✅。
+- 既有 WARN（不阻断）：space-bunny 折扣过期；hy4flash-free 已过 `freeUntil=2026-11-30`，需按 `recheckRule` 复核或更新。
+
 ## v11.19 (2026-11-19) — 免费池换代：hy4flash-free 接替 hy3；qfmodel 移出（qcn 无免费档）
 
 **起因**：用户 m11140 提供 2026-11-19 的 /model 权威价目 —— 「目前免费的只有 hy4flash-free」+ 16 模型全价目；「qoderclicn 已经没有免费档位了，原来的 deepseek flash 目前 0.10x Credit」。
