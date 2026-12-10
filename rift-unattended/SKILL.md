@@ -36,7 +36,7 @@ paseo import --provider codex --cwd "$task_dir" "$codex_thread_id"
 python3 "$skill_dir/scripts/agent_doctor.py" --agent "$PASEO_AGENT_ID"
 ```
 
-看到 `RESULT: PASS` 才继续。缺 `pi-goal` 时先 `pi install npm:@narumitw/pi-goal`；缺 `pi-loop` 按需装。`native_goal: unbound` 对 Pi 和其他 provider 是正常状态；对 Codex 不是，要修。
+看到 `RESULT: PASS` 才继续。只有 Pi 路径需要 `pi-goal`：缺时先 `pi install npm:@narumitw/pi-goal`；`pi-loop` 按需装。`native_goal: unbound` 对 Pi 和其他 provider 是正常状态；对 Codex 不是，要修。
 
 2. **启动目标（按 provider 分流）**
 
