@@ -19,6 +19,12 @@
 - `consistency-check.py` ✅；`billing-test.py` 24 条 ✅；`local-policy-test.py` ✅。
 - 既有 WARN（不阻断）：space-bunny 折扣过期；hy4flash-free 已过 `freeUntil=2026-11-30`，需按 `recheckRule` 复核或更新。
 
+## 未发版补记 (2026-11-21) — 审查时机门控作废（agent-gates 卸载）
+
+- 用户 2026-11-21 决定：审查只在合入远端默认分支前做一次，agent-gates 及 `agent-review-protocol` 等 skill 已卸载。
+- `SKILL.md`：`review_due()` 代码块保留作历史并加作废注释（命令不存在 ⇒ rc≠79 ⇒ fail-open 放行，行为未变）；两处「先问时机」表格行改为新口径，指向 `~/.claude/rules/global/10-workflow.md` 门 3。
+- 没改版本号、没 commit（待用户决定）。
+
 ## v11.19 (2026-11-19) — 免费池换代：hy4flash-free 接替 hy3；qfmodel 移出（qcn 无免费档）
 
 **起因**：用户 m11140 提供 2026-11-19 的 /model 权威价目 —— 「目前免费的只有 hy4flash-free」+ 16 模型全价目；「qoderclicn 已经没有免费档位了，原来的 deepseek flash 目前 0.10x Credit」。

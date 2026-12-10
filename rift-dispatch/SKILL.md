@@ -686,6 +686,9 @@ def t0_still_free(e, dt=now()):
         #    ⛔ 若实现反了，这道闸门形同虚设。用例已钉住：08-11 对 09-10 ⇒ 30 天 ⇒ 判未复核。
     return rec.get('credit') == 0.0         # 🔴 核过且够新，但**已计费** ⇒ ⛔ 它不再是免费档
 
+# ⚠️ **2026-11-21 起作废（仅留作历史）**：agent-gates 已卸载，`agent-gates-review` 命令不存在 ⇒ 下面的 `review_due()`
+#    恒走 fail-open（rc≠79 ⇒ 放行），等于没有这道闸。新口径：审查**只在合入远端默认分支前做一次**，
+#    见 `~/.claude/rules/global/10-workflow.md` 门 3；「别每修一小块就派全量审查」的教训仍然成立。
 # 🔴 **审查时机门控**（2026-09-11 加）—— 派 CHECK 5 审查前先问 agent-gates 该不该审。
 #    起因：0910 有条会话把任务拆小块并行开发，**每修完一小条就派一个 agent 跑全量审查**
 #    ⇒ 11 个 agent + ≥7 次全量**全部白烧**：审查产物带锚点（REVIEW_HEAD / REVIEW_DIFF_SHA256），
@@ -2113,7 +2116,7 @@ ssh hub "paseo run --detach \
 
 | 检查 | 为什么 |
 |---|---|
-| 🔴 **要派【审查类】？先问时机**：`bash ${AGENT_GATES_DIR:-$HOME/.agent-gates}/bin/agent-gates-review --due -C <目标仓>` | **exit 79 ⇒ 轮不到，⛔ 别派**；其余（0/1/127/命令不存在）**一律照派**。⛔ 命令不在 PATH 上，必须走绝对路径。⚠️ 只管 CHECK 5 交叉/门禁/复审，⛔ 不管 `[验收]`。<br>代价实证（0910）：每修一小块就派一次全量审查 ⇒ **11 个 agent + ≥7 次全量全白烧** —— 审查产物带 `REVIEW_HEAD`/`REVIEW_DIFF_SHA256` 锚点，代码一改就作废；其中一份**根本没看见后续 637+ 行改动**（含它自己要求的修复） |
+| 🔴 **要派【审查类】？只在合入远端默认分支前派一次**（2026-11-21 起，见 `~/.claude/rules/global/10-workflow.md` 门 3）：⛔ 子任务开发中途别派；agent-gates 已卸载，⛔ 不要再调 `agent-gates-review`。⚠️ 只管 CHECK 5 交叉/门禁/复审，⛔ 不管 `[验收]`。<br>代价实证（0910）：每修一小块就派一次全量审查 ⇒ **11 个 agent + ≥7 次全量全白烧** —— 审查产物带 `REVIEW_HEAD`/`REVIEW_DIFF_SHA256` 锚点，代码一改就作废；其中一份**根本没看见后续 637+ 行改动**（含它自己要求的修复） |
 | **要派免费档？先探活**（`probe-models.sh`，默认就从免费池三条探起） | 当日额度耗尽会**进排队**，长任务丢进去会卡住且 Paseo 侧未必立刻可见；撞额度脚本会自动写冷却 |
 | **要派免费档？按条目过排除规则**（routing §2） | 多模态派 hy3 / qfmodel **照常计费**（📜 Space Bunny 下线前是唯一能免费接图的条目）；各条目的能力短板写在 `avoidTaskTypes` |
 | **落到 hy3？（T0 priority 1）** | 每日赠额：**不回复 = 当日赠额已用完**，须主动换 qfmodel；`max` 思考档只验证过「被接受」，⛔ 没验证「想得更多」。📜 原此行的 Space Bunny 检查（慢 / 并发弱点）随它 2026-10-06 下线删除 |
@@ -2157,7 +2160,7 @@ ssh hub "paseo run --detach \
 | Provider 可用 | `paseo list_providers` | 走降级链（routing §8） |
 | 准备用 opencode？ | 先考虑 `pi -p` | opencode 已排最后（§3.2d） |
 | Agent-gates | `ls {cwd}/.agent-gates/` | 警告但不阻断 |
-| 🔴 **审查时机**（仅 CHECK 5） | `bash ${AGENT_GATES_DIR:-$HOME/.agent-gates}/bin/agent-gates-review --due -C {cwd}` | **exit 79 ⇒ 停止派发**并报告 `when=` 与逃生门 `--early`。<br>🔴 **其余一律 fail-open 照派** —— 已装 2.9.8 还不认 `--due`（实测 `exit 1` + `unknown arg: -C`）；把「问不出来」当成 `due=no` 会**把审查派发整体掐死**，比不拦更糟 |
+| 🔴 **审查时机**（仅 CHECK 5） | 只在合入远端默认分支前、`git fetch` 之后做**一次**（见 `~/.claude/rules/global/10-workflow.md` 门 3） | 子任务开发中途不派审查；审查报告末行 `VERDICT: PASS` 才算过。<br>历史：原 `agent-gates-review --due` 约定（exit 79 停派、其余 fail-open）已随 agent-gates 卸载作废 |
 | 工作目录 | `--worktree` > 当前 worktree > 主仓 | 主仓时提醒用 worktree |
 | 🔴🔴 **本地用户策略**（§3.2g） | `python3 scripts/local-policy.py --cwd {cwd}` | rc=2（策略文件坏了）⇒ **停止派发**并报告，⛔ 当成没有策略放行；命中 ⇒ 按规则限落点 |
 
@@ -2248,7 +2251,7 @@ ssh hub "paseo run --detach \
 
 ## 9. 审查集成
 
-子会话完成后，按 `agent-review-protocol` 做交叉审查：
+要做交叉审查时（2026-11-21 起**只在合入远端默认分支前做一次**，见 `~/.claude/rules/global/10-workflow.md` 门 3；子会话完成后**不**逐个审；`agent-review-protocol` 已卸载），选审查工具按下面来：
 
 - 代码 / 文档变更 → **未显式指定时**默认 `codex`（⭐ 2026-10-06 起；模型取 `~/.codex/config.toml` 的 `model`，
   `RIFT_REVIEW_MODEL` 可覆盖；⛔ 换族，见 routing §5；显式换 provider 会报 review 冲突），
