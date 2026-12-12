@@ -33,5 +33,5 @@ class PinnedInstall(unittest.TestCase):
             result = subprocess.run(['bash',str(installer)], env=dict(os.environ,HOME=str(home)),
                                     capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(link.resolve(),pinned/'rift-dispatch')
-            self.assertEqual((home/'.agents/skills/unmanaged-local-skill').resolve(),source/'unmanaged-local-skill')
+            self.assertTrue(link.samefile(pinned/'rift-dispatch'))
+            self.assertTrue((home/'.agents/skills/unmanaged-local-skill').samefile(source/'unmanaged-local-skill'))
