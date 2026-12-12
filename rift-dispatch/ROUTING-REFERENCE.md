@@ -201,7 +201,7 @@ WHITELIST = {                                   # P0，routing §1
   # 🔴🔴 **陈旧版本别名比无版本别名更危险**：它带着版本号，却指向**另一个版本** ⇒
   #    标题会写 `cb-dspF4` 而实际跑的是 `dspF4.1`，**标题在说谎**，
   #    正好击穿 §3.1 标题规范存在的意义。⇒ ⛔ 必须从白名单移除，不能只加注释。
-  'qoderclicn':       ['qmodel_38max', 'qfmodel',  # qfmodel 🔴 2026-11-19 移出免费池（qcn 无免费档，0.10x）⇒ 保留在白名单供显式付费派发
+  'qoderclicn':       ['gfmodel', 'qmodel_38max', 'qfmodel',  # gfmodel 为 Qoder 首选，实时免费资格走短入口
                        ],
   # 📜 2026-09-29 ~ 2026-10-06 这里曾有 `'openrouter-free': ['stealth/space-bunny-alpha']`
   #    —— 🔴 **2026-10-06 整条删除**（用户 m07513 要求）：探活 `HTTP 404 No endpoints found for

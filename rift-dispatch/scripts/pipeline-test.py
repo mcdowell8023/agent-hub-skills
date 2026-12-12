@@ -458,6 +458,8 @@ CASES = [
       model='hy3', block='conflict'),
  dict(n='显式 --model qmodel_38max（无 provider）⇒ 落 qcn（顺带修掉的旧同形）', task_type='core',
       model='qmodel_38max', want=dict(upstream='qoderclicn', model='qmodel_38max')),
+ dict(n='显式 --model gfmodel ⇒ 落 Qoder GLM-5.3-Flash', task_type='core',
+      model='gfmodel', want=dict(upstream='qoderclicn', model='gfmodel')),
  # ⭐ 反例：不在任何池、也不在任何白名单里的型号 ⇒ 仍合成 cb 落点 ⇒ 白名单拦（⛔ 不替用户猜 provider）
  dict(n='显式 --model 不在任何池/白名单（无 provider）⇒ 合成 cb ⇒ 白名单拦', task_type='core',
       model='grok-4.6', block='conflict'),

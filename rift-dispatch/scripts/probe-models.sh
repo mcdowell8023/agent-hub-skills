@@ -192,7 +192,7 @@ from billing import classify                      # 免费条目「已计费」�
 #    · 免费标记：只有免费条目才把 total_credits>0 当成「免费期结束」—— qmodel_38max 本来就按 0.5x 计费，⛔ 不能被误判
 #    ⚠️ 与 SKILL FREE_POOL 的 qoderclicn 条目必须一致（consistency-check §3o ⑬ 比对）
 # 📜 qfmodel 2026-11-19 起转付费 0.10x（用户 m11140：qcn 无免费档）⇒ 不再当免费池条目探活，False=按普通模型探测
-QCN = {'qfmodel': ('Qwen3.8-Flash', False)}
+QCN = {'qfmodel': ('Qwen3.8-Flash', False), 'gfmodel': ('GLM-5.3-Flash', False)}
 cli_name, expect_free = QCN.get(mid, (mid, False))
 # 🔴 §3.2h（2026-10-11）：`--tools ""` 只去工具 schema，Qoder 仍注入 cwd 的 AGENTS.md ⇒ 每次全新空目录（⛔ 不复用 rift-probe：
 #    残留文件会被注入）；--no-session-persistence ⇒ 不在 ~/.qoder-cn/projects/ 留会话。退出时自动删目录。

@@ -13,6 +13,7 @@
       "space-bunny"
     ],
     "qoderclicn": [
+      "gfmodel",
       "qmodel_38max",
       "qfmodel"
     ],
@@ -201,6 +202,8 @@
       "_source_20261119": "用户 /model 面板 m11140：hy4std x0.29 / hy4flash-free x0.00 / hy4flash x0.03 / deepseek-v4.1-flash x0.11 / glm-5.3 x0.69 / glm-5.3-flash x0.08 / glm-5.2 x0.79 / space-bunny x0.08 / minimax-m3.1-flash x0.08 / minimax-m2.7 x0.19 / kimi-k3.1-pro x0.97 / kimi-k3-1 x1.62 / kimi-k2.8-preview x0.77 / deepseek-v4-pro x0.51 / step-5-preview x0.33 / mimo-v2.6-pro x0.13"
     },
     "qoderclicn": {
+      "gfmodel": 0.1,
+      "_source_20261212": "Mac 与 Hub 的 Qoder ACP 目录显示 GLM-5.3-Flash / gfmodel 为 0.10× Credit。优先级根据用户实测，实时免费资格以实际目录和合成回执为准。",
       "qfmodel": 0.1,
       "_source_20261119": "用户情报 m11140：qcn 无免费档，原 deepseek flash 0.10x"
     },
@@ -2654,6 +2657,7 @@
       "qwen3.8-max": "qwM3.8",
       "qwen3.8-flash": "qwF3.8",
       "qmodel_38max": "qcnM3.8",
+      "gfmodel": "glmF5.3",
       "minimax-m3": "m3",
       "claude-sonnet-5": "son5",
       "claude-opus-5": "opus5",

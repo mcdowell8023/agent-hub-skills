@@ -19,6 +19,7 @@ from dispatch_probes import answer, qoder_models, ProbeFailure
 
 EFFORT = {"read": "low", "verification": "medium", "development": "medium", "complex": "high"}
 RATE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
+QODER_PREFERRED_MODEL = "gfmodel"
 
 
 def options(relation, task, thinking):
@@ -97,7 +98,7 @@ def pool(provider, requested=None):
             candidates = [m for m in candidates if requested in (m["modelId"], m["name"])]
         if not candidates:
             return {"eligible": False, "reason": "no-zero-rate-model", "catalog_count": len(catalog)}
-        candidate = candidates[0]
+        candidate = next((model for model in candidates if model["modelId"] == QODER_PREFERRED_MODEL), candidates[0])
         model_id, cli_model = candidate["modelId"], candidate["name"]
     else:
         model_id = cli_model = "hy4flash-free"

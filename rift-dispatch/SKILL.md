@@ -20,6 +20,7 @@ argument-hint: "[--model <name>] [--thinking <level>] [--hub] [--worktree <path>
 
 - 普通派单统一调用 `python3 scripts/dispatch_control.py free-pool`，程序按目录尝试免费候选。单独诊断时才传 `--provider codebuddy` 或 `--provider qoder-cn`。以 `eligible:true` 及返回的 provider/model 分派。
 - Qoder 从当前账号 ACP 目录实时筛选零倍率模型，再验证最小合成回答与实际零计费。付费、计费未知、只有退出码或空正文均不准入。CodeBuddy 同样核对真实应答和实际计费。业务请求不作为探活样本。
+- 在授权使用 Qoder 且用户未指定模型时，优先派 `qoderclicn/gfmodel`（CLI 名 `GLM-5.3-Flash`）。免费池只在它通过零倍率和零计费核验后优先选用。免费模型也会排队。没有正文时先看 `RESOURCE_LIMIT`、`isQueued`、队列状态和等待时间，再决定继续等待或改走有授权的通道。
 - Paseo 两个 ACP 入口在终端错误上走同一个恢复程序。直接 CLI 调用前记录 `python3 scripts/dispatch_accounts.py --agent qoder-cn --status` 返回的 stamp（CodeBuddy 改为 codebuddy）；实际失败时把**服务端诊断**从 stdin 交给同脚本的 `--apply --stamp <启动戳>`。它识别账号级 429，串行调用 rsw 并回读有效槽；已换过的旧戳、仍在排队的切换、公共限流和服务队列都不重复切号。账号切换只影响后续新任务，业务请求不自动重发。应答缺失时保留原失败状态。
 - 长输出落到证据文件，向主会话传结论和路径。Codex 长任务需要试早压缩时，使用独立 40 万入口；其他客户端共用上述调度规则，沿用各自原生上下文机制。
 

@@ -4,6 +4,7 @@ import sys
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import dispatch_control as ctl
@@ -41,6 +42,25 @@ class DispatchTests(unittest.TestCase):
         rows=[row("paid","0.10x Credit"),row("free","Reasoning · 0.00x Credit"),
               row("u","unknown"),row("tier","10x Credit"),row("z","0x Credit until yesterday; now 1x Credit")]
         self.assertEqual([x["modelId"] for x in ctl.free_models(rows)],["free"])
+
+    def test_qoder_prefers_glm_flash_among_eligible_models(self):
+        catalog = [
+            {"modelId": "other", "name": "Other", "description": "0x Credit"},
+            {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0x Credit"},
+        ]
+        with patch.object(ctl, "qoder_models", return_value=catalog), \
+                patch.object(ctl, "answer", side_effect=lambda provider, name, nonce:
+                             {"result": nonce, "total_credits": 0}) as answer:
+            self.assertEqual(ctl.pool("qoder-cn")["model"], "gfmodel")
+            self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
+            self.assertEqual(ctl.pool("qoder-cn", "other")["model"], "other")
+
+    def test_qoder_never_probes_paid_glm_flash_as_free(self):
+        catalog = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
+        with patch.object(ctl, "qoder_models", return_value=catalog), patch.object(ctl, "answer") as answer:
+            self.assertEqual(ctl.pool("qoder-cn")["reason"], "no-zero-rate-model")
+            self.assertFalse(ctl.pool("qoder-cn", "gfmodel")["eligible"])
+            answer.assert_not_called()
 
     def test_answer_gate(self):
         self.assertTrue(ctl.probe_result({"result":"RIFT_OK","total_credits":0},"qoder-cn","RIFT_OK"))
