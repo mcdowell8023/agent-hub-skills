@@ -33,6 +33,18 @@ def models(provider):
             for i in IDS.get(provider,[])]
 
 
+def inventory(policy, hosts):
+    """Offline stand-in for the workspace policy and the Paseo provider inventory."""
+    def command(args):
+        if "--cwd" in args:
+            return policy
+        if "ls" in args:
+            return [{"provider": host, "status": "available", "modes": "Default, Bypass Permissions"}
+                    for host in hosts]
+        return [{"id": model, "description": "0x Credit"} for model in hosts.get(args[-2], [])]
+    return command
+
+
 class Routes(unittest.TestCase):
     def setUp(self):
         quota = patch("workflow_route.codex_exhaustion", return_value=None)
@@ -226,6 +238,110 @@ class Routes(unittest.TestCase):
     def test_missing_target_scope_cannot_choose_personal_wallet(self):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             route(["--task","script"], lambda *a: self.fail("unexpected probe"))
+
+    def test_free_only_never_uses_gift_credits(self):
+        def catalog(args):
+            if "--cwd" in args:
+                return WB
+            if "ls" in args:
+                return [{"provider": "qoderclicn", "status": "available", "modes": "Default, Plan"}]
+            return [{"id": "gfmodel", "description": "赠额"}]
+        with patch("workflow_route.json_command", side_effect=catalog), \
+                patch("workflow_route.gift_active", return_value=True), \
+                patch("workflow_route.gift_retired", return_value=False):
+            result = route(["--cwd", "/tmp/example", "--task", "read", "--pool", "free"],
+                           lambda *a: self.fail("strict free probe should find no candidate"),
+                           gift_probe=lambda *a: self.fail("gift must not run under --pool free"))
+        self.assertEqual(result, {"action": "unavailable", "reason": "no-eligible-free-model"})
+
+    def test_auto_pool_uses_the_authorized_gift_after_the_free_miss(self):
+        calls = []
+        def free(agent, mid):
+            calls.append(("free", mid))
+            return {"eligible": False}
+        def gift(agent, mid):
+            calls.append(("gift", mid))
+            return {"eligible": True, "model": mid}
+        for policy, scope in (({"rule": None}, "personal"), (WB, "workspace")):
+            with self.subTest(scope=scope), \
+                    patch("workflow_route.json_command", side_effect=inventory(policy, {"qoderclicn": ["gfmodel"]})), \
+                    patch("workflow_route.gift_active", return_value=True), \
+                    patch("workflow_route.gift_retired", return_value=False):
+                calls.clear()
+                result = route(["--cwd", "/tmp/example", "--task", "read"], free, gift_probe=gift)
+            self.assertEqual(result["provider"], "qoderclicn/gfmodel")
+            self.assertEqual(result["creditSource"], "gift")
+            self.assertEqual(result["scope"], scope)
+            self.assertEqual(result["tier"], 0)
+            self.assertEqual([call[0] for call in calls], ["gift"])
+
+    def test_free_pool_is_always_tried_before_the_gift_path(self):
+        calls = []
+        def free(agent, mid):
+            calls.append(("free", mid))
+            return {"eligible": True, "model": mid}
+        def gift(agent, mid):
+            calls.append(("gift", mid))
+            self.fail("gift must not run when a strict free model qualifies")
+        with patch("workflow_route.json_command", side_effect=inventory(
+                {"rule": None}, {"codebuddy-code": ["hy4flash-free"]})), \
+                patch("workflow_route.gift_active", return_value=True), \
+                patch("workflow_route.gift_retired", return_value=False):
+            result = route(["--cwd", "/tmp/example", "--task", "read"], free, gift_probe=gift)
+        self.assertEqual(result["provider"], "codebuddy-code/hy4flash-free")
+        self.assertEqual([call[0] for call in calls], ["free"])
+
+    def test_paid_pool_never_uses_gift_credits(self):
+        with patch("workflow_route.json_command", side_effect=inventory(
+                {"rule": None}, {"codebuddy-code": ["hy4flash-free"]})), \
+                patch("workflow_route.gift_active", return_value=True), \
+                patch("workflow_route.gift_retired", return_value=False):
+            result = route(["--cwd", "/tmp/example", "--task", "read", "--pool", "paid"],
+                           lambda *a: {"eligible": False},
+                           gift_probe=lambda *a: self.fail("gift must not run under --pool paid"))
+        self.assertNotEqual(result.get("creditSource"), "gift")
+
+    def test_explicit_gift_never_falls_back_to_another_provider(self):
+        for pool, expected in (("auto", "qoder-gift-not-authorized"), ("free", "no-eligible-free-model")):
+            with self.subTest(pool=pool), \
+                    patch("workflow_route.json_command", side_effect=inventory(
+                        WB, {"qoderclicn": ["gfmodel"], "codebuddy-code": ["hy4flash-free"]})), \
+                    patch("workflow_route.gift_active", return_value=False), \
+                    patch("workflow_route.gift_retired", return_value=False):
+                result = route(["--cwd", "/tmp/example", "--task", "read", "--pool", pool,
+                                "--model", "qoderclicn/gfmodel"],
+                               lambda *a: self.fail("no free probe for an explicit gift model"),
+                               gift_probe=lambda *a: self.fail("no gift probe without authorization"))
+            self.assertEqual(result["reason"], expected)
+            self.assertEqual(result["creditSource"], "gift")
+
+    def test_explicit_gift_under_the_paid_pool_is_blocked(self):
+        with patch("workflow_route.json_command", side_effect=inventory(
+                WB, {"qoderclicn": ["gfmodel"]})), \
+                patch("workflow_route.gift_active", return_value=True), \
+                patch("workflow_route.gift_retired", return_value=False):
+            result = route(["--cwd", "/tmp/example", "--task", "read", "--pool", "paid",
+                            "--model", "qoderclicn/gfmodel"],
+                           lambda *a: self.fail("no probe for an explicit gift model"),
+                           gift_probe=lambda *a: self.fail("no gift probe under the paid pool"))
+        self.assertEqual(result["reason"], "gift-credits-are-not-a-paid-pool")
+
+    def test_gift_not_enabled_keeps_original_paid_behavior(self):
+        def catalog(args):
+            if "--cwd" in args:
+                return WB
+            if "ls" in args:
+                return [{"provider": "codex", "status": "available", "modes": "Default Permissions, Auto-review"}]
+            return [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]
+        with patch("workflow_route.json_command", side_effect=catalog), \
+                patch("workflow_route.gift_active", return_value=False), \
+                patch("workflow_route.gift_retired", return_value=False), \
+                patch("workflow_route.native_codex_models", return_value=models("codex")):
+            result = route(["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                           lambda *a: {"eligible": False},
+                           gift_probe=lambda *a: self.fail("gift must not run when not enabled"))
+        self.assertEqual(result["action"], "create-child")
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
 
     def test_permission_wait_and_drift(self):
         plan={"provider":"codex/gpt-6-luna","settings":{"modeId":"auto-review","thinkingOptionId":"medium"}}

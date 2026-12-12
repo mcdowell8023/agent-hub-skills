@@ -1,4 +1,6 @@
 import unittest
+from unittest.mock import patch
+import qoder_acp
 from qoder_acp import PendingPrompts
 from qoder_acp import session_command
 from qoder_acp import queued_since
@@ -13,10 +15,18 @@ class PromptTests(unittest.TestCase):
                                   providers={"qoder":{"sessionDefault":"default-flash"},"cb":{}},
                                   models={"default-flash":{"cliName":"Flash renamed","provider":"qoder"}})
         prefix = ["qoderclicn","--acp"]
-        self.assertEqual(session_command("qoder-cn", prefix, catalog), prefix+["--model","Flash renamed"])
-        for override in (["-m","explicit"],["--model","explicit"],["--model=explicit"]):
-            self.assertEqual(session_command("qoder-cn",prefix+override,catalog),prefix+override)
-        self.assertEqual(session_command("codebuddy",["codebuddy","--acp"],catalog),["codebuddy","--acp"])
+        with patch("qoder_acp.gift_credits.is_retired", return_value=False), \
+                patch("qoder_acp.gift_credits.is_enabled", return_value=True):
+            self.assertEqual(session_command("qoder-cn", prefix, catalog), prefix+["--model","Flash renamed"])
+            for override in (["-m","explicit"],["--model","explicit"],["--model=explicit"]):
+                self.assertEqual(session_command("qoder-cn",prefix+override,catalog),prefix+override)
+            self.assertEqual(session_command("codebuddy",["codebuddy","--acp"],catalog),["codebuddy","--acp"])
+        # 退役后不再给后续会话注入赠额默认型号，显式指定仍然保留
+        with patch("qoder_acp.gift_credits.is_retired", return_value=True), \
+                patch("qoder_acp.gift_credits.is_enabled", return_value=False):
+            self.assertEqual(session_command("qoder-cn", prefix, catalog), prefix)
+            self.assertEqual(session_command("qoder-cn", prefix + ["-m", "explicit"], catalog),
+                             prefix + ["-m", "explicit"])
     def test_queue_signal_belongs_to_our_process_and_current_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -50,6 +60,14 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(state.tick(90),[])
         self.assertEqual(state.server(end),[end])
 
+    def test_acp_error_observes_attributable_balance_exhaustion(self):
+        with patch("qoder_acp.gift_credits.observe") as observe:
+            state = PendingPrompts(stamp="abcd1234abcd1234")
+            state.client({"id": 1, "method": "session/prompt", "params": {"sessionId": "s"}}, 0)
+            error = {"id": 1, "error": {"message": "gift credits exhausted"}}
+            state.server(error)
+            observe.assert_called_once_with('{"message": "gift credits exhausted"}', "acp", "abcd1234abcd1234")
+
     def test_queue_error_survives(self):
         state=PendingPrompts()
         state.client({"id":1,"method":"session/prompt","params":{"sessionId":"s"}},0)
@@ -57,5 +75,82 @@ class PromptTests(unittest.TestCase):
         items=state.server(err)
         self.assertIn("排队",items[0]["params"]["update"]["content"]["text"])
         self.assertEqual(items[-1],err)
+
+
+class GiftSessionTests(unittest.TestCase):
+    """A retired gift path stops new work and never widens the authorization."""
+
+    def test_start_refuses_before_the_process_is_spawned(self):
+        with patch("qoder_acp.gift_credits.is_retired", return_value=True), \
+                patch("qoder_acp.subprocess.Popen") as popen, \
+                patch("qoder_acp.account_action") as account:
+            code = qoder_acp.main(["qoder-cn", "--", "qoderclicn", "--acp"])
+        popen.assert_not_called()
+        account.assert_not_called()
+        self.assertNotEqual(code, 0)
+
+    def test_new_prompt_after_retirement_is_refused_and_keeps_in_flight(self):
+        state = PendingPrompts()
+        state.client({"id": 1, "method": "session/prompt", "params": {"sessionId": "s"}}, 0)
+        with patch("qoder_acp.gift_credits.is_retired", return_value=True):
+            events, forward = state.client({"id": 2, "method": "session/prompt",
+                                             "params": {"sessionId": "s"}}, 1)
+        self.assertFalse(forward)
+        self.assertEqual(events[0]["id"], 2)
+        self.assertIn("error", events[0])
+        self.assertIn("赠额", events[0]["error"]["message"])
+        self.assertEqual(len(state.requests), 1)
+
+    def test_prompt_is_forwarded_while_the_gift_path_is_alive(self):
+        state = PendingPrompts()
+        with patch("qoder_acp.gift_credits.is_retired", return_value=False):
+            events, forward = state.client({"id": 3, "method": "session/prompt",
+                                             "params": {"sessionId": "s"}}, 0)
+        self.assertTrue(forward)
+        self.assertEqual(events, [])
+        self.assertEqual(len(state.requests), 1)
+
+    def test_other_provider_errors_do_not_write_the_gift_state(self):
+        with patch("qoder_acp.gift_credits.observe") as observe:
+            state = PendingPrompts(provider="codebuddy")
+            state.client({"id": 1, "method": "session/prompt", "params": {"sessionId": "s"}}, 0)
+            state.server({"id": 1, "error": {"message": "gift credits exhausted"}})
+        observe.assert_not_called()
+
+    def test_switch_stops_once_the_gift_path_is_retired(self):
+        account = {"effective": True, "stamp": "a" * 16}
+        with patch("qoder_acp.gift_credits.is_retired", return_value=True), \
+                patch("qoder_acp.account_action") as action:
+            self.assertEqual(qoder_acp.limit_handler("qoder-cn", account, "429"), "gift-retired")
+        action.assert_not_called()
+
+    def test_the_launch_attribution_uses_the_account_fingerprint(self):
+        with patch("qoder_acp.gift_credits.current_slot_fingerprint", return_value="b" * 16):
+            self.assertEqual(qoder_acp.gift_launch_stamp("qoder-cn"), "b" * 16)
+            self.assertIsNone(qoder_acp.gift_launch_stamp("codebuddy"))
+
+    def test_an_unidentified_slot_leaves_the_attribution_empty(self):
+        with patch("qoder_acp.gift_credits.current_slot_fingerprint", return_value=None):
+            self.assertIsNone(qoder_acp.gift_launch_stamp("qoder-cn"))
+        state = PendingPrompts(stamp=None)
+        state.client({"id": 1, "method": "session/prompt", "params": {"sessionId": "s"}}, 0)
+        with patch("qoder_acp.gift_credits.observe") as observe:
+            state.server({"id": 1, "error": {"message": "gift credits exhausted"}})
+        observe.assert_called_once_with('{"message": "gift credits exhausted"}', "acp", None)
+
+    def test_session_default_is_only_pinned_for_an_authorized_gift_path(self):
+        from types import SimpleNamespace
+        catalog = SimpleNamespace(families={"qoder-cn": "qoder"},
+                                  providers={"qoder": {"sessionDefault": "default-flash"}},
+                                  models={"default-flash": {"cliName": "Flash renamed", "provider": "qoder"}})
+        prefix = ["qoderclicn", "--acp"]
+        with patch("qoder_acp.gift_credits.is_retired", return_value=False), \
+                patch("qoder_acp.gift_credits.is_enabled", return_value=True):
+            self.assertEqual(qoder_acp.session_command("qoder-cn", prefix, catalog),
+                             prefix + ["--model", "Flash renamed"])
+        with patch("qoder_acp.gift_credits.is_retired", return_value=False), \
+                patch("qoder_acp.gift_credits.is_enabled", return_value=False):
+            self.assertEqual(qoder_acp.session_command("qoder-cn", prefix, catalog), prefix)
+
 
 if __name__=="__main__":unittest.main()

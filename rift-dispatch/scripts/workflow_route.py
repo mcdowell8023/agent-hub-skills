@@ -10,6 +10,7 @@ import time
 
 from dispatch_catalog import CATALOG
 from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets
+from gift_credits import is_enabled as gift_active, is_retired as gift_retired
 
 TASKS = ("script", *CATALOG.tasks)
 
@@ -276,7 +277,7 @@ def check_child(argv):
         time.sleep(min(10,remaining))
 
 
-def route(argv, free_probe, record=None):
+def route(argv, free_probe, record=None, gift_probe=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cwd", required=True, help="Target task directory used for wallet authorization")
     ap.add_argument("--task", required=True, choices=TASKS)
@@ -290,6 +291,9 @@ def route(argv, free_probe, record=None):
     ap.add_argument("--thinking", choices=("low","medium","high","xhigh","max"))
     args = ap.parse_args(argv)
     trace = {"status": "not-applicable", "probes": 0}
+    # Read fresh on every route, including follow-up sessions; a stale cache cannot re-enable a retired path.
+    retired = gift_retired()
+    gift_key = CATALOG.gift[0] if CATALOG.gift else None
 
     def finish(result):
         if record and result["action"] in {"native-subagent", "create-child", "run-script"}:
@@ -308,6 +312,11 @@ def route(argv, free_probe, record=None):
     key = CATALOG.find(args.model)
     if args.model and not key:
         return blocked("unknown-model")
+    explicit_gift = bool(key and CATALOG.models[key].get("creditSource") == "gift")
+    if explicit_gift and retired:
+        return dict(blocked("qoder-gift-credits-exhausted"), creditSource="gift")
+    if explicit_gift and args.pool == "paid":
+        return dict(blocked("gift-credits-are-not-a-paid-pool"), creditSource="gift")
     if args.authorize_provider and (not key or CATALOG.models[key]["provider"] != args.authorize_provider):
         return blocked("authorization-requires-matching-model")
     @lru_cache(maxsize=1)
@@ -346,7 +355,7 @@ def route(argv, free_probe, record=None):
         for ref in CATALOG.free:
             entry = CATALOG.models[ref]
             provider = entry["provider"]
-            if provider in held or (explicit_free and ref != key):
+            if provider in held or explicit_gift or (explicit_free and ref != key):
                 continue
             if not explicit_free and args.task in entry.get("exceptTasks", []):
                 continue
@@ -371,8 +380,34 @@ def route(argv, free_probe, record=None):
                 return finish(review_constraints(plan, args.task))
             if receipt.get("reason") in {"backoff", "account-quota"}:
                 held.add(provider)
+    # Non-cash gift credits are a separate, time-limited path after strict zero-fee.
+    # A paid request never lands on gift credits, and an explicit gift request never
+    # falls back to another provider.
+    if (allowed_free and gift_key and not retired
+            and args.pool not in ("free", "paid") and not explicit_free):
+        if explicit_gift and not gift_active():
+            return dict(blocked("qoder-gift-not-authorized"), creditSource="gift")
+        if explicit_gift or gift_active():
+            if explicit_gift and key != gift_key:
+                return dict(blocked("gift-model-not-enabled"), creditSource="gift")
+            gift_row = CATALOG.models[gift_key]
+            effort = args.thinking or CATALOG.tasks[args.task]["thinking"]
+            gift_plan = prepare([CATALOG.spec(gift_key)], providers(), models, effort,
+                                bool(args.thinking), args.task == "review")
+            if gift_plan["action"] == "create-child":
+                gift_provider = gift_row["provider"]
+                probe = CATALOG.providers[gift_provider]["probe"]
+                receipt = (gift_probe or free_probe)(probe["agent"], gift_row["id"])
+                if receipt.get("eligible") is True and receipt.get("model") == gift_row["id"]:
+                    gift_plan.update(scope="workspace" if policy.get("rule") else "personal",
+                                     tier=0, creditSource="gift", giftPool=True)
+                    trace.update(status="gift-selected", creditSource="gift")
+                    if receipt.get("modelIdentity"):
+                        gift_plan["modelIdentity"] = receipt["modelIdentity"]
+                    return finish(review_constraints(gift_plan, args.task))
     if args.pool == "free" or explicit_free:
-        return {"action":"unavailable","reason":"no-eligible-free-model"}
+        result = {"action":"unavailable","reason":"no-eligible-free-model"}
+        return dict(result, creditSource="gift") if explicit_gift else result
     return finish(resolve(policy, args.task, providers, models, tier=args.tier, thinking=args.thinking,
                    only=args.model, parent_provider=args.parent_provider or detect_parent(),
                    authorize_provider=args.authorize_provider, work_item=args.work_item, cwd=args.cwd))

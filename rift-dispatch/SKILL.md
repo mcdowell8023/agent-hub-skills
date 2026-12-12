@@ -26,6 +26,14 @@ python3 ~/.agents/skills/rift-dispatch/scripts/dispatch_control.py route --cwd "
 
 免费池没有合格结果时，正常使用 WB 订阅。Codex 具体账号额度确认耗尽后，仅允许对**当前工作项、当前任务目录、用户准许的钱包和数据范围**使用个人套餐。取得明确授权后用 `budget grant` 登记，再使用 `route --work-item <ID> --cwd <同目录> --task <类型>`。一次登记可以沿用到约定验收或结项；完成用 `budget revoke`。用户同意这套设计本身不构成某个工作项的付费授权。Codex 主脑已经停机时由有额度的宿主读取同一份台账接手。详见 [操作及维护](model-routing.md)。
 
+## Qoder 赠额（非现金）
+
+Qoder 现有的 Credits 是赠送积分：用掉积分但没花钱。严格零积分的 `--pool free` 和 `free-pool` 只认真正零计费的候选，不把赠额写成 `0`；gfmodel（GLM-5.3-Flash）在赠额路径里，不在严格免费池。
+
+自动常规调度的顺序是先严格免费，再赠额（`--pool auto`），`--pool free` 仍只认零计费。赠额路径只在用户已就本机现有授权明确启用、未设置过期、未退役时启用，且仅放行 gfmodel；显式 `--model` 指向 gfmodel 也走这条路径，授权或退役状态不对就返回阻塞，不回退成零积分或别的 provider。
+
+本节只写入口结论。启用、退役、耗尽判定、槽归属、账号槽读取与真实命令一律以 [操作及维护](model-routing.md#qoder-赠额非现金) 为准，本页不重复，避免两处说法漂移；账号槽本身见 [账号槽与 rsw](model-routing.md#账号槽与-rsw)。
+
 ## 探活、排队与回执
 
 `free-pool` 是无业务数据的诊断，正式派单使用 `route`。实时目录、合成正文与实际计费共同决定免费资格。需比较 OpenRouter 与 OpenCode 自带模型时查[免费池的任务对照与 Hub 实测](model-routing.md#免费池)。等待中先看供应商队列和恢复时间，已有账号恢复流程按错误类型处理，业务请求不自动重放。代码与测试里的成本示例只用于离线复现。所有当前模型、顺序和替换步骤见 [操作及维护](model-routing.md)；历史资料位于 [归档索引](history/pre-personal-plans/README.md)。

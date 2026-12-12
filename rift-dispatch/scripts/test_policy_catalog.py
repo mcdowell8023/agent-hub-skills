@@ -38,32 +38,50 @@ class PolicyCatalogTests(unittest.TestCase):
                                     lambda agent, mid: {"eligible": True, "model": mid})
                 self.assertEqual((out["provider"], out["tier"]), ("codebuddy-local/" + FREE, 0))
 
-    def test_qoder_alternate_is_verified_after_one_model_queues(self):
+    def test_strict_free_fails_then_gift_path_selects_gfmodel(self):
         calls = []
-        def probe(agent, mid):
-            calls.append(mid)
-            return {"eligible": mid == "qfmodel", "model": mid, "reason": "model-queued"}
+        def free(agent, mid):
+            calls.append(("free", mid))
+            return {"eligible": False}
+        def gift(agent, mid):
+            calls.append(("gift", mid))
+            return {"eligible": True, "model": mid}
         with patch.object(routing, "json_command", side_effect=inventory(
-                WB, {"qoderclicn": ["gfmodel", "qfmodel", "never-allow"]})):
-            result = routing.route(["--cwd", "/tmp/example", "--task", "read", "--pool", "free"], probe)
-            self.assertEqual(result.get("provider"), "qoderclicn/qfmodel")
-            self.assertEqual(calls, ["gfmodel", "qfmodel"])
+                WB, {"qoderclicn": ["gfmodel"]})), \
+                patch.object(routing, "gift_active", return_value=True), \
+                patch.object(routing, "gift_retired", return_value=False):
+            result = routing.route(["--cwd", "/tmp/example", "--task", "read"], free, gift_probe=gift)
+            self.assertEqual((result["provider"], result["creditSource"]),
+                             ("qoderclicn/gfmodel", "gift"))
+            self.assertEqual(calls, [("gift", "gfmodel")])
 
-    def test_free_pool_refuses_unknown_requested_or_live_zero_rate(self):
+    def test_gift_retirement_blocks_explicit_and_stops_probes(self):
+        with patch.object(routing, "json_command", side_effect=inventory(
+                WB, {"qoderclicn": ["gfmodel"]})), \
+                patch.object(routing, "gift_retired", return_value=True):
+            for model in ("qoder-glm", "qoderclicn/gfmodel"):
+                result = routing.route(["--cwd", "/tmp/example", "--task", "read", "--model", model],
+                                       lambda *a: self.fail("free probe after retirement"),
+                                       gift_probe=lambda *a: self.fail("gift probe after retirement"))
+                self.assertEqual(result["reason"], "qoder-gift-credits-exhausted")
+
+    def test_strict_pool_ignores_gift_models(self):
         rows = [{"modelId": "unapproved", "name": "Unapproved", "description": "0x Credit"}]
         with patch.object(ctl, "qoder_models", return_value=rows), patch.object(ctl, "answer") as answer:
             for requested in [None, "unapproved"]:
                 self.assertFalse(ctl.pool("qoder-cn", requested)["eligible"])
             answer.assert_not_called()
 
-    def test_probe_requires_model_identity_and_zero_even_for_matching_nonce(self):
-        live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0x Credit"}]
+    def test_gift_probe_requires_identity_but_accepts_positive_credits(self):
+        live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"}]
         for actual, allowed in [(None, False), ("unknown", False), ("GLM-5.3-Flash", True)]:
             def reply(provider, cli, nonce):
-                return {"result": nonce, "total_credits": 0, "modelUsage": {actual: {}} if actual else {}}
+                return {"result": nonce, "total_credits": 7, "modelUsage": {actual: {}} if actual else {}}
             with self.subTest(actual=actual), patch.object(ctl, "qoder_models", return_value=live), \
+                    patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                    patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value="a" * 16), \
                     patch.object(ctl, "answer", side_effect=reply):
-                self.assertEqual(ctl.pool("qoderclicn", "GLM-5.3-Flash")["eligible"], allowed)
+                self.assertEqual(ctl.gift_pool("qoderclicn", "GLM-5.3-Flash")["eligible"], allowed)
 
     def test_exhausted_alias_no_grant_never_checks_native(self):
         with patch.object(routing, "json_command", side_effect=inventory(WB, {})), \
@@ -150,17 +168,38 @@ class PolicyCatalogTests(unittest.TestCase):
             self.assertNotIn("sensitive-dir", json.dumps(row))
             self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
 
+    def test_gift_decision_is_recorded_on_the_real_entry_point(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                patch.object(routing, "json_command", side_effect=inventory(
+                    WB, {"qoderclicn": ["gfmodel"]})), \
+                patch.object(routing, "gift_active", return_value=True), \
+                patch.object(routing, "gift_retired", return_value=False), \
+                patch.object(ctl, "verified_gift", return_value={"eligible": True, "model": "gfmodel",
+                                                                "modelIdentity": "match"}), \
+                patch.object(sys, "argv", ["control", "route", "--cwd", "/tmp/sensitive-dir", "--task", "read"]):
+            buf = StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(ctl.main(), 0)
+            result = json.loads(buf.getvalue())
+            files = list(Path(tmp).rglob(result["decisionId"] + ".json"))
+            self.assertEqual(len(files), 1)
+            row = json.loads(files[0].read_text())
+            self.assertEqual(row["creditSource"], "gift")
+            self.assertEqual(row["free"]["status"], "gift-selected")
+            self.assertEqual(row["provider"], "qoderclicn/gfmodel")
+            self.assertNotIn("sensitive-dir", json.dumps(row))
+            self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+
     def test_promotion_is_a_single_free_pool_reference(self):
         from dispatch_catalog import CATALOG, Catalog
         data = copy.deepcopy(CATALOG.data)
-        key = CATALOG.find("codebuddy-code/hy4flash")
-        data["freePool"].insert(0, key)
-        promo = Catalog(data)
-        self.assertEqual(promo.rank[key], 1)
-        self.assertEqual(promo.free[0], key)
-        data["freePool"][0] = CATALOG.find("pi/stepfun/step-5")
-        with self.assertRaises(ValueError):
-            Catalog(data)
+        for spec in ("codebuddy-code/hy4flash", "qoderclicn/gfmodel"):
+            key = CATALOG.find(spec)
+            data["freePool"].insert(0, key)
+            with self.assertRaises(ValueError):
+                Catalog(data)
+            data["freePool"].pop(0)
+        self.assertEqual(CATALOG.free, ["buddy-free"])
 
     def test_rate_parser_rejects_ambiguous_malformed_and_conflicting_prices(self):
         for text in ["1e0x Credit", "-0x Credit", "0x Credit / 1x Credit"]:

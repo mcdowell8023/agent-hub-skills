@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from billing import is_zero as zero
 from dispatch_catalog import catalog_check
+import gift_credits
 
 if __name__ == "__main__" and sys.argv[1:2] == ["catalog-check"]:
     sys.exit(catalog_check(sys.argv[2:]))
@@ -87,6 +89,60 @@ def receipt_identity(events, adapter, names):
     if not models:
         return "not-disclosed"
     return "match" if all(isinstance(mid, str) and mid in names for mid in models) else "mismatch"
+
+
+def gift_keys(provider=None, requested=None):
+    family = CATALOG.family(provider)
+    if provider and not family:
+        return []
+    keys = []
+    for key in CATALOG.gift:
+        row = CATALOG.models[key]
+        if family and row["provider"] != family:
+            continue
+        if requested and key not in (CATALOG.find(requested), CATALOG.find(requested, row["provider"])):
+            continue
+        keys.append(key)
+    return keys
+
+
+def gift_receipt(data, adapter, nonce, names):
+    """Verify a non-cash gift turn. Positive credits are allowed; cash is not.
+
+    The credit total has to be disclosed, finite and not negative: an undisclosed
+    total proves nothing about a non-cash balance, and a negative or infinite
+    total is not a balance at all. A positive total is the normal case for a
+    gift allowance. Cash spending above zero is never a gift.
+    """
+    events = data if isinstance(data, list) else [data]
+    identity = receipt_identity(events, adapter, names)
+    if isinstance(data, list):
+        data = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), {})
+    if (not isinstance(data, dict) or data.get("is_error") or data.get("subtype") not in (None, "success")
+            or str(data.get("result") or "").strip() != nonce or identity != "match"):
+        return False, identity
+    if adapter != "qoder-acp":
+        return False, identity
+    if "total_cost_usd" in data and not zero(data["total_cost_usd"]):
+        return False, identity
+    credits = data.get("total_credits")
+    value = None
+    if isinstance(credits, bool):
+        value = None
+    elif isinstance(credits, (int, float)):
+        value = float(credits)
+    elif isinstance(credits, str):
+        try:
+            value = float(credits.strip())
+        except ValueError:
+            value = None
+    if value is None or not math.isfinite(value) or value < 0:
+        return False, identity
+    return True, identity
+
+
+def gift_probe_result(data, adapter, nonce, names):
+    return gift_receipt(data, adapter, nonce, names)[0]
 
 
 def receipt(data, adapter, nonce, names):
@@ -190,6 +246,92 @@ def pool(provider, requested=None):
     return {"eligible": False, "reason": "no-zero-rate-model"}
 
 
+def gift_listing(key, listings=None):
+    """Confirm the live CLI really offers the catalogued gift model.
+
+    The catalogued key names both the model id and the CLI name, for example
+    gfmodel and GLM-5.3-Flash. A live catalog that offers another model, or the
+    same model under another name, is not the gift candidate and is not probed.
+    """
+    row = CATALOG.models[key]
+    probe = CATALOG.providers[row["provider"]]["probe"]
+    cli = probe["cli"]
+    if listings is None:
+        listings = {}
+    if cli not in listings:
+        listings[cli] = qoder_models(cli)
+    rows = [m for m in listings[cli] if isinstance(m, dict)
+            and (m.get("modelId") == row["id"] or m.get("name") == row["cliName"])]
+    return len(rows) == 1 and rows[0].get("modelId") == row["id"] and rows[0].get("name") == row["cliName"]
+
+
+def gift_run_probe(key, stamp=None):
+    """Probe one gift model on the slot that is effective when the call starts."""
+    row = CATALOG.models[key]
+    probe = CATALOG.providers[row["provider"]]["probe"]
+    nonce = "RIFT_" + secrets.token_hex(5)
+    cli_name = row.get("cliName", row["id"])
+    launch = stamp if isinstance(stamp, str) and gift_credits.FINGERPRINT.fullmatch(stamp) \
+        else gift_credits.current_slot_fingerprint()
+    # An unauthorized or already exhausted slot is never probed.
+    if not gift_credits.may_probe(launch):
+        return {"eligible": False, "reason": "gift-slot-not-authorized", "creditSource": "gift"}
+    try:
+        data = answer(probe, cli_name, nonce)
+    except ProbeFailure as exc:
+        gift_credits.observe(exc.diagnostic, "probe", launch)
+        return {"eligible": False, "reason": recovery(exc.diagnostic), "creditSource": "gift"}
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        return {"eligible": False, "reason": type(exc).__name__, "creditSource": "gift"}
+    ok, identity = gift_receipt(data, probe["adapter"], nonce, {row["id"], cli_name})
+    return {"eligible": ok, "model": row["id"], "modelIdentity": identity,
+            "reason": "verified-non-cash-gift" if ok else "gift-receipt-unverified",
+            "creditSource": "gift"}
+
+
+def gift_cached(root, key, stamp, check, now=None):
+    """Reuse a gift receipt for a short while, keyed by the launch slot and model.
+
+    A new launch slot or a different model never reuses an older receipt. A
+    retirement outranks the cache: once every authorized slot is spent the path
+    stops even if a usable receipt is still on disk.
+    """
+    if gift_credits.is_retired():
+        return {"eligible": False, "reason": "qoder-gift-credits-exhausted", "creditSource": "gift"}
+    if not stamp:
+        return check()
+    digest = hashlib.sha256(json.dumps([CATALOG.fingerprint, key, stamp]).encode()).hexdigest()
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = root / (digest + ".json")
+    with (root / (digest + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        clock = time.time() if now is None else now
+        try:
+            entry = json.loads(path.read_text())
+            if entry["created"] <= clock < entry["until"] and not gift_credits.is_retired():
+                return dict(entry["result"], cached=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        result = check()
+        until = clock + (120 if result.get("eligible") else 30)
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
+            json.dump({"created": clock, "until": until, "result": result}, out)
+        os.replace(out.name, path)
+        return result
+
+
+def gift_pool(provider, requested=None):
+    listings = {}
+    for key in gift_keys(provider, requested):
+        try:
+            offered = gift_listing(key, listings)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            offered = False
+        if offered:
+            return gift_run_probe(key)
+    return {"eligible": False, "reason": "no-gift-model", "creditSource": "gift"}
+
+
 def account_action(agent, args, diagnostic=""):
     helper = Path(__file__).with_name("dispatch_accounts.py")
     try:
@@ -262,6 +404,8 @@ def record_decision(result, task, trace):
            "channel": result["action"], "provider": result.get("provider"), "tier": result.get("tier"), "free": trace}
     if result.get("fallbackReason"):
         row["fallbackReason"] = result["fallbackReason"]
+    if result.get("creditSource"):
+        row["creditSource"] = result["creditSource"]
     if result.get("workItem"):
         row["workItem"] = result["workItem"]
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
@@ -274,15 +418,19 @@ def main():
     if sys.argv[1:2] == ["budget"]:
         from dispatch_grants import main as budget
         return budget(sys.argv[2:])
+    if sys.argv[1:2] == ["qoder-gift"]:
+        return gift_credits.main(sys.argv[2:])
     if sys.argv[1:2] == ["catalog-check"]:
         return catalog_check(sys.argv[2:])
     listings = {}
     def verify(agent, model):
         return verified_candidate(agent, model, listings)
+    def gift_verify(agent, model):
+        return verified_gift(agent, model)
     if sys.argv[1:2] in (["route"], ["check-child"]):
         from workflow_route import route, check_child
         try:
-            result = route(sys.argv[2:], verify, record_decision) if sys.argv[1] == "route" else check_child(sys.argv[2:])
+            result = route(sys.argv[2:], verify, record_decision, gift_verify) if sys.argv[1] == "route" else check_child(sys.argv[2:])
         except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError) as exc:
             result = {"action":"unavailable","reason":type(exc).__name__}
         print(json.dumps(result))
@@ -328,6 +476,37 @@ def main():
         result["checks"] = checks
     print(json.dumps(result))
     return 2 if result.get("eligible") is False else 0
+
+
+def verified_gift(agent, model):
+    """Admit the gift model only with a live receipt from an authorized slot.
+
+    The live catalog decides whether the model is offered at all, so no other
+    model is probed in its place, and exactly one request is sent to the CLI.
+    """
+    keys = gift_keys(agent, model)
+    if len(keys) != 1:
+        return {"eligible": False, "reason": "unknown-gift-model", "creditSource": "gift"}
+    key = keys[0]
+    if gift_credits.is_retired():
+        return {"eligible": False, "reason": "qoder-gift-credits-exhausted", "creditSource": "gift"}
+    stamp = gift_credits.current_slot_fingerprint()
+    if not gift_credits.may_probe(stamp):
+        return {"eligible": False, "reason": "gift-slot-not-authorized", "creditSource": "gift"}
+    root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rift-dispatch" / "gifts"
+
+    def check():
+        try:
+            offered = gift_listing(key)
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+            return {"eligible": False, "reason": "gift-catalog-unavailable", "creditSource": "gift"}
+        if not offered:
+            return {"eligible": False, "reason": "gift-model-not-offered", "creditSource": "gift"}
+        result = gift_run_probe(key, stamp)
+        result["provider"] = CATALOG.hosts(CATALOG.models[key]["provider"])[0]
+        return result
+
+    return gift_cached(root, key, stamp, check)
 
 
 def verified_candidate(agent, model, listings=None):

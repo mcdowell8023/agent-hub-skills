@@ -11,6 +11,7 @@ import sys
 
 from dispatch_catalog import CATALOG
 from dispatch_control import recovery
+import gift_credits
 
 
 def rsw(*args):
@@ -47,7 +48,15 @@ def handle(agent, diagnostic, apply, run, observed=None):
         return {"action":"login-required"}
     if apply and observed != stamp(agent, current):
         return {"action": "stale-account"}
-    choices = [s for s in account["slots"] if s.get("name") != current and usable(s)]
+    choices = [s for s in account["slots"] if s.get("name") != current]
+    if agent == "qoder-cn" and gift_credits.is_enabled():
+        # The gift path may only continue on an account the user authorized and
+        # that still has a balance. An unauthorized, unidentified or exhausted
+        # slot is never used, so a slot rebound to another account is skipped.
+        allowed = set(gift_credits.available_slots())
+        choices = [s for s in choices if gift_credits.identity_fingerprint(agent, s) in allowed]
+    else:
+        choices = [s for s in choices if usable(s)]
     if not choices:
         return {"action": "no-available-slot"}
     if not apply:

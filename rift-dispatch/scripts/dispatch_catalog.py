@@ -41,10 +41,11 @@ class Catalog:
         self.models = data["models"]
         self.tasks = data["tasks"]
         self.free = names(data["freePool"], "freePool")
+        self.gift = names(data.get("giftPool", []), "giftPool")
         self.families = {}
         self.by_name = {}
         for provider, info in self.providers.items():
-            require(info["billing"] in {"personal", "upstream", "free"}, f"invalid billing for {provider}")
+            require(info["billing"] in {"personal", "upstream", "free", "gift"}, f"invalid billing for {provider}")
             hosts = names(self.hosts(provider), "hosts")
             aliases = [*hosts, *names(info["aliases"], "aliases")]
             if provider not in hosts:
@@ -83,9 +84,14 @@ class Catalog:
             usage = model["usage"]
             require(isinstance(key, str) and key and "/" not in key, f"invalid key: {key}")
             require(isinstance(model["id"], str) and model["id"], f"invalid id: {key}")
-            require(usage in {"free", "personal", "upstream"} and (
-                (usage == "free" and "probe" in info) or (usage != "free" and usage == info["billing"])),
+            require(usage in {"free", "gift", "personal", "upstream"} and (
+                (usage in {"free", "gift"} and "probe" in info)
+                or (usage not in {"free", "gift"} and usage == info["billing"])),
                 f"scope mismatch: {key}")
+            if usage == "gift":
+                require(model.get("creditSource") == "gift", f"missing gift source: {key}")
+            elif "creditSource" in model:
+                raise ValueError(f"unexpected gift source: {key}")
             if usage == "personal" and info.get("planEndpoint"):
                 require(model["id"].startswith(info["planEndpoint"]["upstream"] + "/"),
                         f"model outside plan endpoint: {key}")
@@ -99,13 +105,21 @@ class Catalog:
         for provider, info in self.providers.items():
             if info.get("probe", {}).get("adapter") == "qoder-acp":
                 default = self.models[info["sessionDefault"]]
-                require(default["provider"] == provider and default.get("cliName"),
+                require(default["provider"] == provider and default.get("cliName")
+                        and default["usage"] in {"free", "gift"},
                         f"invalid session default: {provider}")
         for key in self.free:
             row = self.models[key]
+            require(row["usage"] == "free", f"strict free pool requires a zero-rate model: {key}")
             probe = self.providers[row["provider"]].get("probe")
             require(probe and (probe["adapter"] != "qoder-acp" or row.get("cliName")),
                     f"free admission adapter and CLI model required: {key}")
+        for key in self.gift:
+            row = self.models[key]
+            probe = self.providers[row["provider"]].get("probe")
+            require(row["usage"] == "gift" and row.get("creditSource") == "gift"
+                    and probe and probe["adapter"] == "qoder-acp" and row.get("cliName"),
+                    f"gift admission adapter and CLI model required: {key}")
         self.tiers = {int(n): names(keys, "tier") for n, keys in data["personalTiers"].items()}
         require(set(self.tiers) == {1, 2, 3} and all(self.tiers.values()), "expected personal tiers 1-3")
         self.rank = {}
@@ -161,7 +175,8 @@ def catalog_check(argv):
             report.update(models={key: {"provider": row["provider"], "id": row["id"],
                                         "hosts": catalog.hosts(row["provider"])}
                                   for key, row in catalog.models.items()},
-                          freePool=catalog.free, personalTiers=catalog.tiers,
+                          freePool=catalog.free, giftPool=catalog.gift,
+                          personalTiers=catalog.tiers,
                           personalOptional=catalog.data["personalOptional"])
         print(json.dumps(report, indent=2 if args.list else None))
         return 0

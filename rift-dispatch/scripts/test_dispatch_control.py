@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -55,24 +56,47 @@ class DispatchTests(unittest.TestCase):
               row("u","unknown"),row("tier","10x Credit"),row("z","0x Credit until yesterday; now 1x Credit")]
         self.assertEqual([x["modelId"] for x in ctl.free_models(rows)],["free"])
 
-    def test_qoder_prefers_glm_flash_among_eligible_models(self):
-        catalog = [
-            {"modelId": "other", "name": "Other", "description": "0x Credit"},
-            {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0x Credit"},
-        ]
-        with patch.object(ctl, "qoder_models", return_value=catalog), \
-                patch.object(ctl, "answer", side_effect=lambda provider, name, nonce:
-                             {"result": nonce, "total_credits": 0, "modelUsage": {name: {}}}) as answer:
-            self.assertEqual(ctl.pool("qoder-cn")["model"], "gfmodel")
-            self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
-            self.assertFalse(ctl.pool("qoder-cn", "other")["eligible"])
-
-    def test_qoder_never_probes_paid_glm_flash_as_free(self):
-        catalog = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
+    def test_strict_free_pool_never_contains_gift_models(self):
+        catalog = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0x Credit"}]
         with patch.object(ctl, "qoder_models", return_value=catalog), patch.object(ctl, "answer") as answer:
             self.assertEqual(ctl.pool("qoder-cn")["reason"], "no-zero-rate-model")
             self.assertFalse(ctl.pool("qoder-cn", "gfmodel")["eligible"])
             answer.assert_not_called()
+        self.assertEqual(ctl.free_keys("qoder-cn"), [])
+        self.assertNotIn("qoder-glm", ctl.CATALOG.free)
+
+    def test_gift_pool_prefers_glm_flash_without_claiming_zero_credits(self):
+        catalog = [
+            {"modelId": "other", "name": "Other", "description": "赠额"},
+            {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"},
+        ]
+        with patch.object(ctl, "qoder_models", return_value=catalog), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value="a" * 16), \
+                patch.object(ctl, "answer", side_effect=lambda provider, name, nonce:
+                             {"result": nonce, "total_credits": 7, "modelUsage": {name: {}}}) as answer:
+            self.assertEqual(ctl.gift_pool("qoder-cn")["model"], "gfmodel")
+            self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
+            self.assertFalse(ctl.gift_pool("qoder-cn", "other")["eligible"])
+
+    def test_gift_receipt_accepts_positive_credits_but_rejects_cash(self):
+        data = {"result": "RIFT_OK", "total_credits": 7, "modelUsage": {"GLM-5.3-Flash": {}}}
+        self.assertTrue(ctl.gift_probe_result(data, "qoder-acp", "RIFT_OK", {"GLM-5.3-Flash"}))
+        self.assertFalse(ctl.probe_result(data, "qoder-acp", "RIFT_OK", {"GLM-5.3-Flash"}))
+        self.assertFalse(ctl.gift_probe_result(dict(data, total_cost_usd=1), "qoder-acp", "RIFT_OK", {"GLM-5.3-Flash"}))
+        self.assertFalse(ctl.gift_probe_result(dict(data, is_error=True), "qoder-acp", "RIFT_OK", {"GLM-5.3-Flash"}))
+        self.assertFalse(ctl.gift_probe_result(data, "qoder-acp", "RIFT_OK", {"other"}))
+        self.assertFalse(ctl.gift_probe_result(data, "codebuddy", "RIFT_OK", {"GLM-5.3-Flash"}))
+
+    def test_gift_probe_failure_observes_exhaustion_signal(self):
+        with patch.object(ctl, "answer", side_effect=ProbeFailure("gift credits exhausted")), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value="a" * 16), \
+                patch.object(ctl.gift_credits, "observe") as observe:
+            result = ctl.gift_run_probe("qoder-glm")
+            self.assertFalse(result["eligible"])
+            self.assertEqual(result["creditSource"], "gift")
+            self.assertEqual(observe.call_args.args[1], "probe")
 
     def test_answer_gate(self):
         self.assertTrue(ctl.probe_result({"result":"RIFT_OK","total_credits":0,"modelUsage":{"m":{}}},"qoder-acp","RIFT_OK",{"m"}))
@@ -120,6 +144,143 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(ProbeFailure) as ctx:
             decode_answer(0,b"", "429 您的使用量已超出频率限制，将在 2026-12-13 00:13:05 UTC+8 重置".encode())
         self.assertEqual(ctl.recovery(ctx.exception.diagnostic),"backoff")
+
+
+class GiftAdmissionTests(unittest.TestCase):
+    """A gift probe only runs for an authorized slot, on the catalogued model."""
+
+    STAMP = "a1b2c3d4e5f60718"
+    LIVE = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"}]
+
+    @staticmethod
+    def _reply(probe, model, nonce):
+        return {"result": nonce, "total_credits": 3, "modelUsage": {"GLM-5.3-Flash": {}}}
+
+    def test_receipt_requires_disclosed_finite_non_negative_credits(self):
+        base = {"result": "RIFT_OK", "modelUsage": {"GLM-5.3-Flash": {}}}
+        names = {"GLM-5.3-Flash"}
+        self.assertFalse(ctl.gift_probe_result(base, "qoder-acp", "RIFT_OK", names))
+        self.assertTrue(ctl.gift_probe_result(dict(base, total_credits=7), "qoder-acp", "RIFT_OK", names))
+        self.assertTrue(ctl.gift_probe_result(dict(base, total_credits=0), "qoder-acp", "RIFT_OK", names))
+        self.assertFalse(ctl.gift_probe_result(dict(base, total_credits=-1), "qoder-acp", "RIFT_OK", names))
+        self.assertFalse(ctl.gift_probe_result(dict(base, total_credits=float("inf")), "qoder-acp", "RIFT_OK", names))
+        self.assertFalse(ctl.gift_probe_result(dict(base, total_credits=float("nan")), "qoder-acp", "RIFT_OK", names))
+        self.assertFalse(ctl.gift_probe_result(dict(base, total_credits=7, total_cost_usd=0.5),
+                                               "qoder-acp", "RIFT_OK", names))
+
+    def test_unauthorized_or_exhausted_slot_is_never_probed(self):
+        with patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=False), \
+                patch.object(ctl, "answer") as answer:
+            result = ctl.gift_run_probe("qoder-glm")
+        answer.assert_not_called()
+        self.assertEqual(result["reason"], "gift-slot-not-authorized")
+
+    def test_verified_gift_checks_the_live_cli_model_with_one_request(self):
+        for catalog, allowed in ((self.LIVE, True),
+                                  ([{"modelId": "qmodel_38max", "name": "Qwen3.8-Max"}], False)):
+            with self.subTest(catalog=catalog), \
+                    patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                    patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                    patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                    patch.object(ctl, "qoder_models", return_value=catalog), \
+                    patch.object(ctl, "answer", side_effect=self._reply) as answer:
+                with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                    result = ctl.verified_gift("qoder-cn", "gfmodel")
+                self.assertEqual(result["eligible"], allowed)
+                self.assertEqual(answer.call_count, 1 if allowed else 0)
+                if not allowed:
+                    self.assertEqual(result["reason"], "gift-model-not-offered")
+
+    def test_probe_reuse_is_short_and_keyed_by_launch_slot_and_model(self):
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            return self._reply(probe, model, nonce)
+        with patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl, "qoder_models", return_value=self.LIVE), \
+                patch.object(ctl, "answer", side_effect=reply):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                first = ctl.verified_gift("qoder-cn", "gfmodel")
+                second = ctl.verified_gift("qoder-cn", "gfmodel")
+        self.assertTrue(first["eligible"])
+        self.assertTrue(second["eligible"])
+        self.assertTrue(second.get("cached"))
+        self.assertEqual(calls, ["GLM-5.3-Flash"])
+
+    def test_a_new_launch_slot_does_not_reuse_the_old_receipt(self):
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            return self._reply(probe, model, nonce)
+        with patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl, "qoder_models", return_value=self.LIVE), \
+                patch.object(ctl, "answer", side_effect=reply):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                for stamp in (self.STAMP, "b" * 16):
+                    with patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=stamp):
+                        ctl.verified_gift("qoder-cn", "gfmodel")
+        self.assertEqual(len(calls), 2)
+
+    def test_retirement_outranks_a_cached_receipt(self):
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            return self._reply(probe, model, nonce)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl, "qoder_models", return_value=self.LIVE), \
+                patch.object(ctl, "answer", side_effect=reply):
+            self.assertTrue(ctl.verified_gift("qoder-cn", "gfmodel")["eligible"])
+            self.assertEqual(len(calls), 1)
+            with patch.object(ctl.gift_credits, "is_retired", return_value=True):
+                result = ctl.verified_gift("qoder-cn", "gfmodel")
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "qoder-gift-credits-exhausted")
+        self.assertEqual(len(calls), 1)
+
+    def test_probe_does_not_widen_the_frozen_authorization(self):
+        import gift_credits
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            gift_credits.enable("existing gift credits", "user-authorized", None, user_approved=True,
+                                slots=["c" * 16])
+            with patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                    patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                    patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                    patch.object(ctl, "qoder_models", return_value=self.LIVE), \
+                    patch.object(ctl, "answer", side_effect=self._reply):
+                ctl.verified_gift("qoder-cn", "gfmodel")
+            self.assertEqual(gift_credits.authorized_slots(), ["c" * 16])
+
+    def test_concurrent_routes_probe_the_gift_slot_once(self):
+        import threading
+        import time
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            time.sleep(0.01)
+            return self._reply(probe, model, nonce)
+        results = []
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl, "qoder_models", return_value=self.LIVE), \
+                patch.object(ctl, "answer", side_effect=reply):
+            def run():
+                results.append(ctl.verified_gift("qoder-cn", "gfmodel"))
+            threads = [threading.Thread(target=run) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(row["eligible"] for row in results))
 
 
 if __name__=="__main__":unittest.main()

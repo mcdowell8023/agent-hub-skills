@@ -7,7 +7,8 @@
 | 需要调整 | 修改位置 |
 |---|---|
 | 已有模型换成供应商的新型号 | 在 `models.<稳定键>` 一条记录中更新 `id`；厂商 CLI 名或原生宿主名称不同，再更新同一条的 `cliName` / `nativeId`。已有任务、档位按稳定键跟随。 |
-| 已有模型参加或退出限免、调整尝试先后 | 在 `freePool` 列表增删或移动稳定键。实际选用仍要求所用通道当场可用且满足零计费证据。 |
+| 已有模型参加或退出限免、调整尝试先后 | 在 `freePool` 列表增删或移动稳定键。实际选用仍要求所用通道当场可用且满足零计费证据。严格免费池只放真正零积分的键。 |
+| 赠额模型进退或默认赠额型号 | 在 `giftPool` 增删稳定键，并给对应模型写 `creditSource: gift`。当前只放行 gfmodel；赠额路径是否可用另由本机生命周期状态决定，不靠目录开关。 |
 | 更换同一供应商的本机 Paseo 注册入口 | 编辑其 `providers.<稳定键>` 的 `primaryHost` 和备选 `hosts`，验证新入口已在对应设备安装并登录。 |
 | 调整默认任务模型、套餐层级、Qoder 会话默认 | 分别修改 `tasks`、`personalTiers` / `personalOptional` 或 Qoder provider 的 `sessionDefault` 引用。 |
 | 接入现有兼容协议的新模型 | 在 `models` 登记一个键，按用途引用到所需的任务或候选列表。全新探活协议或认证格式还需要相应 adapter 和合同测试。 |
@@ -73,6 +74,71 @@ python3 scripts/dispatch_control.py route --work-item "$item" --cwd "$task_dir" 
 python3 scripts/dispatch_control.py budget revoke --work-item "$item" --cwd "$task_dir"
 ```
 例外回执中的工作范围随派单一并交给实际执行人。只在已批准的钱包与资料范围内操作，原生产/对外授权照常执行。主会话本身额度已耗尽时，从可用宿主读取相同任务台账与已验证版本，核实在途占用后继续。
+
+## 账号槽与 rsw
+
+账号槽由 rsw 管理，目录里只登记脱敏指纹，不写账号名。
+
+```bash
+rsw list <agent> --json      # 查看已登记槽：名称、脱敏身份、到期时间、指纹
+rsw use <agent> <slot> --json # 切换当前生效槽
+rsw status <agent> --json     # 读当前生效槽与全部登记槽
+```
+
+- **新进程读槽**：每个新进程、新会话都要重新读 `rsw status <agent> --json` 的 `effective`，不能沿用上一个进程缓存的槽名。`rsw use` 只影响之后的进程，已经在跑的进程仍按它自己读到的槽工作。
+- **到期字段不是余额结论**：rsw 快照里的 `expires_at` 可能是 `0001-01-01` 这类占位值，赠额槽尤其如此。快照过期不等于槽不可用，授权看登记，余额看现场回执。
+- **槽里有什么**：每个槽带 `name`、`identity.uid`、`identity.username`、`fingerprint`、`generation`。`identity.uid` 是账号身份，`fingerprint` 与 `generation` 跟着凭据走（刷新就变），只能当凭据版本，不能当账号身份。
+- **MiniMax 槽**：MiniMax 是个人套餐钱包，目录键 `minimax-code`，默认不进 rsw 的免费/赠额槽。若某端把 MiniMax 账号登记成 rsw 槽，同样用 `rsw list minimax` / `rsw use minimax <slot>` 管理，并按上面一条在新进程重读生效槽。个人套餐的额度按机器当前账户读取。
+
+## Qoder 赠额（非现金）
+
+Qoder 的 Credits 是赠送的：消耗积分，没有现金支出。机器目录用 `creditSource: gift` 标记这类模型，`freePool` 和 `giftPool` 分开列。`--pool free` 与 `free-pool` 只走 `freePool`，回执要求正积分严格为零；赠额回执核对模型身份与没有现金扣费，接受正积分，不把积分写成 0。
+
+自动调度的顺序是严格免费、赠额、原有付费兜底。`--pool auto` 在严格免费未命中后，可用本机已授权的赠额 gfmodel（GLM-5.3-Flash），个人范围和工作区范围都支持。`--pool free` 仍只认零计费，`--pool paid` 不走赠额；显式 `--model` 指向 gfmodel 时只走赠额这条路径，授权不对就返回阻塞，不回退成零积分或别的 provider。
+
+赠额路径要同时满足：本机已用 `qoder-gift enable` 登记用户对现有赠额的明确授权、没有过期、没有退役、候选是 gfmodel。
+
+- **登记即授权，余额靠现场**：enable 当场读取 rsw 登记的全部有名 Qoder 槽，为有稳定身份的槽各存一枚单向指纹。rsw 快照的到期字段不参与判断；快照显示过期但原生 CLI 仍在服务的槽照样冻结。重复 enable 不再加入新槽。授权范围不会因为探活或换进程而扩大。
+- **只授权当前账号**：`enable --current-slot-only` 只冻结运行时当前生效、且有稳定身份的那个账号，其余已登记槽不进授权范围；当前槽没有稳定身份时命令报缺项并退出，不会默认改成全体。两种模式都遵守同一条边界：已有冻结授权之上不再加槽。
+- **授权跟着账号走，不跟槽名走**：指纹取槽的稳定身份，优先 `identity.uid`，没有 uid 时退到 `identity.username`，只存单向摘要，不落原值。同一账号刷新凭据（`fingerprint`、`generation` 变化）指纹不变，授权继续有效；同名槽改绑到别人账号，指纹随之改变，**不沿用原授权**，余额未知就不探活、不扣费。缺稳定身份的槽一律不授权、不探活，只在 `qoder-gift status` 的 `unidentifiedSlots` 里计数说明。赠额的启动归因用这套账号指纹，与 `dispatch_accounts` 的 name-only stamp 相互独立；后者只服务旧的 rsw 恢复流程。
+- **耗尽信号要有归属**：只有明确归属本账号的赠送/附加余额用光才算耗尽。官方 [CLI 用量说明](https://docs.qoder.cn/cli/usage) 的 `/usage` 报告（`Plan Credits Used 0/0, Add-on Credits Used 1/600`）是用量，不是耗尽；普通 429、排队、单窗限流、套餐额度、充值来源不明也不算；明确否定（`gift credits are not exhausted`、赠额未耗尽）同样不算。归属靠调用开始时读到的账号指纹判定，事后不回头认当前槽；状态里只留原因码，不写原始报错原文。
+- **探活有边界**：未授权或已耗尽的槽不探活；live CLI 必须确实提供 gfmodel/GLM-5.3-Flash，否则不拿别的型号顶替；一次探活只发一次请求，回执按启动槽与型号短时复用，退役高于缓存。
+- **全部已授权槽耗尽才永久退役**：初次槽耗尽但其余获准槽未尽时保留可用候选，不切到未授权或已耗尽的槽。
+
+没有可靠余额接口时，不依据普通 `/usage` 余额判断赠额是否还有：普通余额不等于购买授权。赠额耗尽后不自动充值、不买订阅、不换人账号续用。
+
+生命周期状态在本机 `XDG_STATE_HOME/rift-dispatch/qoder-gift/`，不进仓库、不跨机同步、不改两端实际账号或配置。主会话按用户已授权的现有赠额执行启用和退役；这套命令只写状态，不碰供应商账户。
+
+```bash
+# 只读回读当前状态（未配置时保持原严格行为）
+python3 scripts/dispatch_control.py qoder-gift status
+
+# 用户当场明确授权后，登记本机使用现有赠额；可选 --expires-at 做限时
+python3 scripts/dispatch_control.py qoder-gift enable --scope "现有赠额用于本机验收" --source "用户明确授权" --user-approved
+
+# 只冻结当前生效的那个账号（缺证据时报缺项，不会默认全体，也不会扩到已有授权之外）
+python3 scripts/dispatch_control.py qoder-gift enable --scope "仅当前账号赠额" --source "用户明确授权" --current-slot-only --user-approved
+
+# 真正证明全部已授权赠额用完后，永久退役；之后不派单、不探活
+python3 scripts/dispatch_control.py qoder-gift exhaust --evidence "供应商机器证据或用户确认" --user-approved
+
+# 暂停赠额路径但不撤销永久退役
+python3 scripts/dispatch_control.py qoder-gift disable
+```
+
+退役是持久状态，`route` 在新任务入口、显式 gfmodel、会话默认注入和探活前都重新读它，旧缓存不能放行。`enable` 在已退役后拒绝；`exhaust` 可重复，幂等。
+
+本机状态格式为 v2（按账号指纹冻结）。旧的本机状态是按槽名冻结的，指纹无法与账号指纹比对，读作「未配置」，需要用户重新授权启用；旧状态里的**退役结论继续有效**，不会被顺带清掉。
+
+Qoder ACP 的会话默认型号 gfmodel 只在本机赠额路径已授权且未退役时才注入；未授权时 Qoder 会话不锁定赠额型号，改用 CLI 自己的默认；命令里显式写出的型号始终保留。
+
+Qoder ACP 同样按这个状态走：已退役时在拉起子进程之前就拒绝启动；已行的会话在收到下一个新 prompt 时重读状态，明确报错并保留在途请求；非 Qoder 的错误不写 Qoder 状态；最后一次耗尽之后不再切换账号。真正的服务端额度、账号和凭据由各宿主按原边界维护，这里只维护派发器的本机开关与观察结果。
+
+### 真实入口与并发
+
+- 真实入口是本节命令：`dispatch_control.py route --pool auto ...` 决定通道并落一份决策留证（`XDG_STATE_HOME/rift-dispatch/decisions/<年-月>/<decisionId>.json`，0600），`qoder-gift status/enable/exhaust/disable` 维护本机生命周期，`rsw list/use/status` 管账号槽。
+- 决策留证记下通道、provider、层级、赠额来源和免费探活轨迹，赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`。
+- 并发：赠额回执按启动槽与型号加锁复用，同一槽上的并发派单只发一次真实请求；生命周期写入用独占锁，槽标记互不覆盖；决策留证按次分文件，互不串写。
 
 ## 通道、权限与核对
 

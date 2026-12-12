@@ -33,7 +33,7 @@
       }
     },
     "qoderclicn": {
-      "billing": "free",
+      "billing": "gift",
       "hosts": [],
       "aliases": [],
       "modes": [
@@ -137,19 +137,22 @@
     "qoder-glm": {
       "provider": "qoderclicn",
       "id": "gfmodel",
-      "usage": "free",
+      "usage": "gift",
+      "creditSource": "gift",
       "cliName": "GLM-5.3-Flash"
     },
     "qoder-max": {
       "provider": "qoderclicn",
       "id": "qmodel_38max",
-      "usage": "free",
+      "usage": "gift",
+      "creditSource": "gift",
       "cliName": "Qwen3.8-Max"
     },
     "qoder-flash": {
       "provider": "qoderclicn",
       "id": "qfmodel",
-      "usage": "free",
+      "usage": "gift",
+      "creditSource": "gift",
       "cliName": "Qwen3.8-Flash"
     },
     "minimax-fast": {
@@ -228,10 +231,10 @@
     }
   },
   "freePool": [
-    "buddy-free",
-    "qoder-glm",
-    "qoder-max",
-    "qoder-flash"
+    "buddy-free"
+  ],
+  "giftPool": [
+    "qoder-glm"
   ],
   "tasks": {
     "routine": {
