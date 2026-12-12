@@ -1,11 +1,22 @@
 import unittest
 from qoder_acp import PendingPrompts
+from qoder_acp import session_command
 from qoder_acp import queued_since
 from pathlib import Path
 import tempfile
 import time
 
 class PromptTests(unittest.TestCase):
+    def test_session_command_follows_catalog_and_respects_explicit_arguments(self):
+        from types import SimpleNamespace
+        catalog = SimpleNamespace(families={"qoder-cn":"qoder","codebuddy":"cb"},
+                                  providers={"qoder":{"sessionDefault":"default-flash"},"cb":{}},
+                                  models={"default-flash":{"cliName":"Flash renamed","provider":"qoder"}})
+        prefix = ["qoderclicn","--acp"]
+        self.assertEqual(session_command("qoder-cn", prefix, catalog), prefix+["--model","Flash renamed"])
+        for override in (["-m","explicit"],["--model","explicit"],["--model=explicit"]):
+            self.assertEqual(session_command("qoder-cn",prefix+override,catalog),prefix+override)
+        self.assertEqual(session_command("codebuddy",["codebuddy","--acp"],catalog),["codebuddy","--acp"])
     def test_queue_signal_belongs_to_our_process_and_current_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

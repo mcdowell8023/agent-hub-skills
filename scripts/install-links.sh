@@ -31,6 +31,26 @@ skills_list() {
   done
 }
 
+manifest="$HOME/AgentWorkspace/scripts/rift-skillmgr/manifest.json"
+pinned=""
+if [ -f "$manifest" ]; then
+  pinned=$(python3 - "$manifest" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    for skill in json.load(stream)["skills"]:
+        if skill.get("pinned_commit"):
+            print(skill["name"])
+PY
+  ) || exit 2
+fi
+
+managed_by_pin() {
+  case $'\n'"$pinned"$'\n' in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 case "${1:-}" in
   --list)
     skills_list
@@ -38,6 +58,7 @@ case "${1:-}" in
   --check)
     bad=0
     for s in $(skills_list); do
+      if managed_by_pin "$s"; then echo "managed by rift-skillmgr: $s"; continue; fi
       for d in "${DIRS[@]}"; do
         [ -d "$d" ] || continue
         t="$d/$s"
@@ -55,6 +76,7 @@ esac
 for d in "${DIRS[@]}"; do mkdir -p "$d"; done
 
 for s in $(skills_list); do
+  if managed_by_pin "$s"; then continue; fi
   for d in "${DIRS[@]}"; do
     t="$d/$s"
     if [ -L "$t" ]; then

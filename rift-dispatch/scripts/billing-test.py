@@ -7,6 +7,7 @@
    布尔值尤其危险：Python 里 True 是 int，不显式排除会被当成 1.0 ⇒ 误判已计费。
 """
 import math, pathlib, sys
+from decimal import Decimal
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from billing import classify, num
 
@@ -32,6 +33,9 @@ for v, want_kind, want_x in CASES:
     elif want_kind == 'unknown' and x is not None:
         fails.append(f"classify({v!r}) unknown 时数值必须是 None，实际 {x}")
 assert num(True) is None and num(False) is None, "num(布尔) 必须是 None"
+check_tiny = classify("1e-400")[0]
+if check_tiny == "free" or classify(Decimal("0.000"))[0] != "free":
+    fails.append("Tiny nonzero charges must not be free; precise decimal zero must be recognized")
 
 print("=== billing.classify 表驱动单测 ===")
 print(f"用例 {len(CASES)} 条")

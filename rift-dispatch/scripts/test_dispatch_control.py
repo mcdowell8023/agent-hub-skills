@@ -16,7 +16,8 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue(ctl.options("child","read",None)["notifyOnFinish"])
         self.assertFalse(ctl.options("report","development",None)["notifyOnFinish"])
         self.assertFalse(ctl.options("peer","read",None)["notifyOnFinish"])
-        self.assertEqual(ctl.options("child","read",None)["settings"]["thinkingOptionId"],"low")
+        self.assertEqual(ctl.options("child","read",None)["settings"]["thinkingOptionId"],ctl.CATALOG.tasks["read"]["thinking"])
+        self.assertTrue(ctl.options("child","fix",None)["previewOnly"])
         self.assertEqual(ctl.options("child","development",None)["settings"]["thinkingOptionId"],"medium")
         self.assertEqual(ctl.options("child","read","high")["settings"]["thinkingOptionId"],"high")
 
@@ -50,10 +51,10 @@ class DispatchTests(unittest.TestCase):
         ]
         with patch.object(ctl, "qoder_models", return_value=catalog), \
                 patch.object(ctl, "answer", side_effect=lambda provider, name, nonce:
-                             {"result": nonce, "total_credits": 0}) as answer:
+                             {"result": nonce, "total_credits": 0, "modelUsage": {name: {}}}) as answer:
             self.assertEqual(ctl.pool("qoder-cn")["model"], "gfmodel")
             self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
-            self.assertEqual(ctl.pool("qoder-cn", "other")["model"], "other")
+            self.assertFalse(ctl.pool("qoder-cn", "other")["eligible"])
 
     def test_qoder_never_probes_paid_glm_flash_as_free(self):
         catalog = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
@@ -63,13 +64,13 @@ class DispatchTests(unittest.TestCase):
             answer.assert_not_called()
 
     def test_answer_gate(self):
-        self.assertTrue(ctl.probe_result({"result":"RIFT_OK","total_credits":0},"qoder-cn","RIFT_OK"))
-        self.assertFalse(ctl.probe_result({"result":"RIFT_OK"},"qoder-cn","RIFT_OK"))
-        self.assertFalse(ctl.probe_result({"result":"RIFT_OK","total_credits":0.1},"qoder-cn","RIFT_OK"))
-        self.assertFalse(ctl.probe_result({"is_error":True,"result":"RIFT_OK","total_credits":0},"qoder-cn","RIFT_OK"))
-        self.assertFalse(ctl.probe_result([{"type":"result","subtype":"success","result":"","rawUsage":{"credit":0}}],"codebuddy","RIFT_OK"))
-        self.assertFalse(ctl.probe_result({"type":"result","result":"RIFT_OK","rawUsage":{"credit":False}},"codebuddy","RIFT_OK"))
-        self.assertTrue(ctl.probe_result([{"type":"result","subtype":"success","result":"RIFT_OK","rawUsage":{"credit":0}}],"codebuddy","RIFT_OK"))
+        self.assertTrue(ctl.probe_result({"result":"RIFT_OK","total_credits":0,"modelUsage":{"m":{}}},"qoder-acp","RIFT_OK",{"m"}))
+        self.assertFalse(ctl.probe_result({"result":"RIFT_OK"},"qoder-acp","RIFT_OK",{"m"}))
+        self.assertFalse(ctl.probe_result({"result":"RIFT_OK","total_credits":0.1},"qoder-acp","RIFT_OK",{"m"}))
+        self.assertFalse(ctl.probe_result({"is_error":True,"result":"RIFT_OK","total_credits":0,"modelUsage":{"m":{}}},"qoder-acp","RIFT_OK",{"m"}))
+        self.assertFalse(ctl.probe_result([{"type":"result","subtype":"success","result":"","rawUsage":{"credit":0}}],"codebuddy","RIFT_OK",{"m"}))
+        self.assertFalse(ctl.probe_result({"type":"result","result":"RIFT_OK","rawUsage":{"credit":False}},"codebuddy","RIFT_OK",{"m"}))
+        self.assertTrue(ctl.probe_result([{"type":"result","subtype":"success","result":"RIFT_OK","rawUsage":{"credit":0}}],"codebuddy","RIFT_OK",{"m"}))
 
     def test_recovery(self):
         self.assertEqual(ctl.recovery('403 RESOURCE_LIMIT isQueued=true retryAfterSeconds=60'),"backoff")
@@ -83,14 +84,14 @@ class DispatchTests(unittest.TestCase):
     def test_success_receipt_and_assistant_credit_can_be_separate(self):
         data=[{"type":"assistant","message":{"rawUsage":{"credit":0}}},
               {"type":"result","subtype":"success","result":"RIFT_OK","total_cost_usd":0}]
-        self.assertTrue(ctl.probe_result(data,"codebuddy","RIFT_OK"))
+        self.assertTrue(ctl.probe_result(data,"codebuddy","RIFT_OK",{"m"}))
         data.insert(0,{"type":"assistant","message":{"rawUsage":{"credit":1}}})
-        self.assertFalse(ctl.probe_result(data,"codebuddy","RIFT_OK"))
+        self.assertFalse(ctl.probe_result(data,"codebuddy","RIFT_OK",{"m"}))
 
     def test_codebuddy_current_cli(self):
         data=[{"type":"assistant","providerData":{"rawUsage":{"credit":0}}},
               {"type":"result","subtype":"success","result":"RIFT_OK","total_cost_usd":0}]
-        self.assertTrue(ctl.probe_result(data,"codebuddy","RIFT_OK"))
+        self.assertTrue(ctl.probe_result(data,"codebuddy","RIFT_OK",{"m"}))
 
     def test_free_receipts_cache_by_account_and_reset(self):
         with tempfile.TemporaryDirectory() as tmp:

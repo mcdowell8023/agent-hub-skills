@@ -105,10 +105,21 @@ def emit(msg):
     sys.stdout.buffer.flush()
 
 
+def session_command(agent, argv, catalog):
+    """Use a model from the active catalog only when the launch has no explicit model."""
+    provider = catalog.providers[catalog.families[agent]]
+    default = provider.get("sessionDefault")
+    if not default or any(arg in ("-m", "--model") or arg.startswith("--model=") for arg in argv):
+        return argv
+    return [*argv, "--model", catalog.models[default]["cliName"]]
+
+
 def main(argv):
     if len(argv) < 3 or argv[0] not in ("codebuddy", "qoder-cn") or argv[1] != "--":
         raise SystemExit("usage: qoder_acp.py {qoder-cn,codebuddy} -- <original command> [args...]")
-    provider, cmd = argv[0], argv[2:]
+    from dispatch_catalog import CATALOG
+    provider = argv[0]
+    cmd = session_command(provider, argv[2:], CATALOG)
     account = account_action(provider, ["--status"])
     def handle_limit(message):
         if not account.get("effective"):

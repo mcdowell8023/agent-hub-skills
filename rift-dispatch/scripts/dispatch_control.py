@@ -8,23 +8,27 @@ import re
 import secrets
 import subprocess
 import sys
-from uuid import UUID
+from uuid import UUID, uuid4
 import time
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
-from billing import classify
-from dispatch_probes import answer, qoder_models, ProbeFailure
+from billing import is_zero as zero
+from dispatch_catalog import catalog_check
 
-EFFORT = {"read": "low", "verification": "medium", "development": "medium", "complex": "high"}
-RATE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
-QODER_PREFERRED_MODEL = "gfmodel"
+if __name__ == "__main__" and sys.argv[1:2] == ["catalog-check"]:
+    sys.exit(catalog_check(sys.argv[2:]))
+
+from dispatch_catalog import CATALOG
+from dispatch_probes import answer, qoder_models, paseo_models, ProbeFailure
+
+RATE = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
 
 
 def options(relation, task, thinking):
-    settings = {"thinkingOptionId": thinking or EFFORT[task]}
-    return {"notifyOnFinish": relation == "child", "settings": settings}
+    settings = {"thinkingOptionId": thinking or CATALOG.tasks[task]["thinking"]}
+    return {"notifyOnFinish": relation == "child", "settings": settings, "previewOnly": True}
 
 
 def follow_existing(root, caller, target, remote):
@@ -52,21 +56,50 @@ def free_models(rows):
         if not isinstance(row, dict) or not row.get("modelId") or not row.get("name"):
             continue
         rates = RATE.findall(row.get("description") or "")
-        if len(rates) == 1 and classify(rates[0])[0] == "free":
+        if len(rates) == 1 and zero(rates[0]):
             result.append(row)
     return result
 
 
-def probe_result(data, provider, nonce):
+def receipt_identity(events, adapter, names):
+    models = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if isinstance(event.get("modelUsage"), dict):
+            models.extend(event["modelUsage"])
+        if adapter == "codebuddy":
+            # providerData.model and requestModelId can echo an obsolete requested alias.
+            message = event.get("message")
+            if event.get("type") == "assistant" and isinstance(message, dict) and "model" in message:
+                models.append(message["model"])
+            for obj in (event, message, event.get("providerData")):
+                if not isinstance(obj, dict):
+                    continue
+                if "responseModel" in obj:
+                    models.append(obj["responseModel"])
+                usage = obj.get("rawUsage")
+                quota = usage.get("quota") if isinstance(usage, dict) else None
+                if isinstance(quota, dict) and "model" in quota:
+                    models.append(quota["model"])
+    if not models:
+        return "not-disclosed"
+    return "match" if all(isinstance(mid, str) and mid in names for mid in models) else "mismatch"
+
+
+def receipt(data, adapter, nonce, names):
     events = data if isinstance(data, list) else [data]
+    identity = receipt_identity(events, adapter, names)
     if isinstance(data, list):
-        data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), {})
-    if not isinstance(data, dict) or data.get("is_error") or data.get("subtype") not in (None, "success"):
-        return False
-    if str(data.get("result") or "").strip() != nonce:
-        return False
-    if provider == "qoder-cn":
-        return classify(data.get("total_credits"))[0] == "free"
+        data = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), {})
+    if (not isinstance(data, dict) or data.get("is_error") or data.get("subtype") not in (None, "success")
+            or str(data.get("result") or "").strip() != nonce or identity == "mismatch"
+            or ("total_cost_usd" in data and not zero(data["total_cost_usd"]))):
+        return False, identity
+    if adapter == "qoder-acp":
+        return identity == "match" and zero(data.get("total_credits")), identity
+    if adapter != "codebuddy":
+        return False, identity
     credits = []
     for event in events:
         if not isinstance(event, dict):
@@ -75,7 +108,11 @@ def probe_result(data, provider, nonce):
             usage = obj.get("rawUsage") if isinstance(obj, dict) else None
             if isinstance(usage, dict) and "credit" in usage:
                 credits.append(usage["credit"])
-    return bool(credits) and all(classify(v)[0] == "free" for v in credits)
+    return bool(credits) and all(zero(v) for v in credits), identity
+
+
+def probe_result(data, adapter, nonce, names):
+    return receipt(data, adapter, nonce, names)[0]
 
 
 def recovery(message):
@@ -90,23 +127,65 @@ def recovery(message):
     return "backoff"
 
 
-def pool(provider, requested=None):
-    if provider == "qoder-cn":
-        catalog = qoder_models()
-        candidates = free_models(catalog)
-        if requested:
-            candidates = [m for m in candidates if requested in (m["modelId"], m["name"])]
-        if not candidates:
-            return {"eligible": False, "reason": "no-zero-rate-model", "catalog_count": len(catalog)}
-        candidate = next((model for model in candidates if model["modelId"] == QODER_PREFERRED_MODEL), candidates[0])
-        model_id, cli_model = candidate["modelId"], candidate["name"]
-    else:
-        model_id = cli_model = "hy4flash-free"
-        if requested and requested != model_id:
-            return {"eligible": False, "reason": "not-a-free-candidate"}
+def free_keys(provider=None, requested=None):
+    family = CATALOG.family(provider)
+    if provider and not family:
+        return []
+    keys = []
+    for key in CATALOG.free:
+        row = CATALOG.models[key]
+        if family and row["provider"] != family:
+            continue
+        if requested and key not in (CATALOG.find(requested), CATALOG.find(requested, row["provider"])):
+            continue
+        keys.append(key)
+    return keys
+
+
+def current_candidate(key, listings):
+    row = CATALOG.models[key]
+    probe = CATALOG.providers[row["provider"]]["probe"]
+    if probe["adapter"] == "codebuddy":
+        # Some clients only expose the requested ID. Verify the exact ID and the advertised rate
+        # before probing; if a receipt exposes a served model, it must also match.
+        for host in CATALOG.hosts(row["provider"]):
+            if host not in listings:
+                try:
+                    listings[host] = paseo_models(host)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    listings[host] = []
+            rows = [m for m in listings[host] if isinstance(m, dict) and m.get("id") == row["id"]]
+            if rows:
+                rates = [{"modelId": row["id"], "name": row["id"], "description": m.get("description")} for m in rows]
+                return host if len(rows) == 1 and free_models(rates) else None
+        return False
+    if probe["cli"] not in listings:
+        listings[probe["cli"]] = qoder_models(probe["cli"])
+    # Reject ambiguous CLI names as well as duplicate IDs with conflicting rates.
+    rows = [m for m in listings[probe["cli"]] if isinstance(m, dict)
+            and (m.get("modelId") == row["id"] or m.get("name") == row["cliName"])]
+    if (len(rows) == 1 and rows[0].get("modelId") == row["id"]
+            and rows[0].get("name") == row["cliName"] and free_models(rows)):
+        return CATALOG.hosts(row["provider"])[0]
+    return None
+
+
+def run_probe(key):
+    row = CATALOG.models[key]
+    probe = CATALOG.providers[row["provider"]]["probe"]
     nonce = "RIFT_" + secrets.token_hex(5)
-    ok = probe_result(answer(provider, cli_model, nonce), provider, nonce)
-    return {"eligible": ok, "model": model_id, "reason": "verified-zero" if ok else "answer-or-billing-unverified"}
+    cli_name = row.get("cliName", row["id"])
+    data = answer(probe, cli_name, nonce)
+    ok, identity = receipt(data, probe["adapter"], nonce, {row["id"], cli_name})
+    return {"eligible": ok, "model": row["id"], "modelIdentity": identity, "reason": "verified-zero" if ok else "answer-model-or-billing-unverified"}
+
+
+def pool(provider, requested=None):
+    listings = {}
+    for key in free_keys(provider, requested):
+        if current_candidate(key, listings):
+            return run_probe(key)
+    return {"eligible": False, "reason": "no-zero-rate-model"}
 
 
 def account_action(agent, args, diagnostic=""):
@@ -122,7 +201,7 @@ def account_action(agent, args, diagnostic=""):
 def cached_check(root, agent, model, stamp, check, now=None):
     if not stamp:
         return check()
-    key = hashlib.sha256(json.dumps([agent, model, stamp]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([CATALOG.fingerprint, agent, model, stamp]).encode()).hexdigest()
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = root / (key + ".json")
     with (root / (key + ".lock")).open("a") as lock:
@@ -150,11 +229,15 @@ def cached_check(root, agent, model, stamp, check, now=None):
         return result
 
 
-def check_candidate(agent, model, account):
+def check_candidate(key, agent, account):
     try:
-        return pool(agent, model)
+        return run_probe(key)
     except ProbeFailure as exc:
-        attempt = {"eligible":False, "reason":recovery(exc.diagnostic)}
+        reason = recovery(exc.diagnostic)
+        if (re.search(r"isQueued|RESOURCE_LIMIT", exc.diagnostic, re.I)
+                and not re.search(r"organization|workspace|service[- ]wide|per[- ]ip|concurren", exc.diagnostic, re.I)):
+            reason = "model-queued"
+        attempt = {"eligible": False, "reason": reason}
         if attempt["reason"] == "account-quota" and account.get("effective"):
             effect = account_action(agent, ["--apply", "--stamp", account["stamp"]], exc.diagnostic)
             attempt["account_action"] = effect.get("action", "unavailable")
@@ -166,11 +249,38 @@ def check_candidate(agent, model, account):
         return {"eligible":False, "reason":type(exc).__name__}
 
 
+def record_decision(result, task, trace):
+    now = datetime.now(timezone.utc)
+    identifier = str(uuid4())
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    directory = state / "rift-dispatch" / "decisions" / now.strftime("%Y-%m")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    row = {"decisionId": identifier, "at": now.isoformat(), "catalogVersion": CATALOG.data["version"],
+           "catalogFingerprint": CATALOG.fingerprint, "task": task, "scope": result.get("scope", "no-wallet"),
+           "channel": result["action"], "provider": result.get("provider"), "tier": result.get("tier"), "free": trace}
+    if result.get("fallbackReason"):
+        row["fallbackReason"] = result["fallbackReason"]
+    if result.get("workItem"):
+        row["workItem"] = result["workItem"]
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
+        json.dump(row, out)
+    os.replace(out.name, directory / (identifier + ".json"))
+    return identifier
+
+
 def main():
+    if sys.argv[1:2] == ["budget"]:
+        from dispatch_grants import main as budget
+        return budget(sys.argv[2:])
+    if sys.argv[1:2] == ["catalog-check"]:
+        return catalog_check(sys.argv[2:])
+    listings = {}
+    def verify(agent, model):
+        return verified_candidate(agent, model, listings)
     if sys.argv[1:2] in (["route"], ["check-child"]):
         from workflow_route import route, check_child
         try:
-            result = route(sys.argv[2:], verified_candidate) if sys.argv[1] == "route" else check_child(sys.argv[2:])
+            result = route(sys.argv[2:], verify, record_decision) if sys.argv[1] == "route" else check_child(sys.argv[2:])
         except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError) as exc:
             result = {"action":"unavailable","reason":type(exc).__name__}
         print(json.dumps(result))
@@ -179,10 +289,10 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     plan = sub.add_parser("plan")
     plan.add_argument("--relation", required=True, choices=("child", "peer", "report"))
-    plan.add_argument("--task", required=True, choices=EFFORT)
+    plan.add_argument("--task", required=True, choices=CATALOG.tasks)
     plan.add_argument("--thinking", choices=("low", "medium", "high", "xhigh", "max"))
     free = sub.add_parser("free-pool")
-    free.add_argument("--provider", choices=("codebuddy", "qoder-cn"))
+    free.add_argument("--provider")
     free.add_argument("--model")
     sub.add_parser("classify-error", help="Read a provider diagnostic from stdin")
     existing = sub.add_parser("existing", help="Prepare completion subscriptions for a follow-up")
@@ -197,31 +307,43 @@ def main():
         root = Path(os.environ.get("PASEO_HOME", str(Path.home()/".paseo")))
         result = {"agentId":args.target,"notifyOnFinish":follow_existing(root,os.getenv("PASEO_AGENT_ID"),args.target,args.remote)}
     else:
-        catalog = Path(__file__).resolve().parents[1] / "model-catalog.json"
-        candidates = json.loads(catalog.read_text())["freePool"]["runtimeCandidates"]
         checks = {}
         result = {"eligible": False, "reason": "no-eligible-candidate"}
-        for candidate in candidates:
-            agent = candidate["agent"]
-            if args.provider and agent != args.provider:
+        held = set()
+        for key in free_keys(args.provider, args.model):
+            row = CATALOG.models[key]
+            provider = row["provider"]
+            if provider in held:
                 continue
-            attempt = verified_candidate(agent, args.model)
-            checks[agent] = attempt
-            if attempt["eligible"] or args.provider:
-                result = dict(attempt, provider=candidate["provider"])
+            agent = CATALOG.providers[provider]["probe"]["agent"]
+            attempt = verify(agent, row["id"])
+            checks[CATALOG.spec(key)] = attempt
+            result = dict(attempt, provider=attempt.get("provider", CATALOG.hosts(provider)[0]))
+            if attempt["eligible"]:
                 break
+            if attempt.get("reason") in {"backoff", "account-quota"}:
+                held.add(provider)
         result["checks"] = checks
     print(json.dumps(result))
     return 2 if result.get("eligible") is False else 0
 
 
-def verified_candidate(agent, model):
+def verified_candidate(agent, model, listings=None):
+    keys = free_keys(agent, model)
+    if len(keys) != 1:
+        return {"eligible": False, "reason": "unknown-free-model"}
+    key = keys[0]
+    try:
+        host = current_candidate(key, listings if listings is not None else {})
+        if not host:
+            return {"eligible": False, "reason": "no-zero-rate-model"}
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        return {"eligible": False, "reason": type(exc).__name__}
     account = account_action(agent, ["--status"])
     root = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"rift-dispatch"/"probes"
     tag = account.get("stamp") if account.get("effective") else None
-    # Use one receipt for the same CodeBuddy model regardless of how it was requested.
-    key = None if agent == "codebuddy" and model == "hy4flash-free" else model
-    return cached_check(root, agent, key, tag, lambda: check_candidate(agent, model, account))
+    result = cached_check(root, agent, key, tag, lambda: check_candidate(key, agent, account))
+    return dict(result, provider=host)
 
 
 if __name__ == "__main__":

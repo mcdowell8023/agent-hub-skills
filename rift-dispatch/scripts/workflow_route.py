@@ -7,40 +7,22 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
 
-CATALOG = json.loads((Path(__file__).resolve().parents[1]/"model-catalog.json").read_bytes())
-WB_MODELS = CATALOG["wbCodex"]
-TASK_TIER = CATALOG["personalEntry"]
-TASKS = ("script", *TASK_TIER)
-PERSONAL_MODELS = {int(key): value for key, value in CATALOG["personalTiers"].items()}
-NATIVE_TASKS = {"routine", "fix", "development", "mixed", "algorithm", "complex"}
-CODEX_MODELS = {*WB_MODELS.values(), "gpt-6.1-sol"}
-CLAUDE_ALIASES = {"sonnet", "opus", "haiku"}
-PROVIDER_FAMILIES = {"codex-compact-400k": "codex", "claude-code": "claude", "claude code": "claude"}
-MODE_OPTIONS = {
-    "codex": (("Full Access", "full-access"), ("Default Permissions", "auto")),
-    "claude": (("Bypass", "bypassPermissions"), ("Bypass Permissions", "bypassPermissions"),
-               ("Always Ask", "default"), ("Default", "default")),
-    "codebuddy-code": (("Bypass Permissions", "bypassPermissions"), ("Full Access", "fullAccess"),
-                       ("Always Ask", "default"), ("Default", "default")),
-    "qoderclicn": (("Bypass Permissions", "yolo"), ("Default", "default")),
-    "minimax-code": (("Default", "default"),),
-}
+from dispatch_catalog import CATALOG
+from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets
+
+TASKS = ("script", *CATALOG.tasks)
 
 
 def provider_family(name):
-    if not name:
-        return None
-    name = name.strip().lower()
-    return PROVIDER_FAMILIES.get(name, name)
+    return CATALOG.family(name) or (name or "").strip().lower() or None
 
 
 def detect_parent():
     if agent_id := os.environ.get("PASEO_AGENT_ID"):
         try:
             row = json_command(["paseo", "inspect", agent_id, "--json"])
-            return provider_family(row.get("Provider"))
+            return provider_family(row.get("Provider")) if isinstance(row, dict) else None
         except (subprocess.SubprocessError, OSError, ValueError):
             return None
     codex = bool(os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID"))
@@ -60,8 +42,11 @@ def native_codex_models():
         return []
 
 
-def native_decision(provider, model, effort):
-    if provider == "codex":
+def native_decision(provider, key, effort):
+    config = CATALOG.models[key]
+    adapter = CATALOG.providers[provider]["native"]
+    model = config.get("nativeId", config["id"])
+    if adapter == "codex":
         actual = next((row for row in native_codex_models() if row["id"] == model), None)
         if actual is None:
             return {"action": "unavailable", "reason": "native-model-not-listed"}
@@ -70,7 +55,7 @@ def native_decision(provider, model, effort):
         tool = "spawn_agent"
         arguments = {"model": model, "reasoning_effort": effort, "fork_turns": "none"}
     else:
-        if model not in CLAUDE_ALIASES:
+        if not config.get("nativeId"):
             return {"action": "blocked", "reason": "native-claude-requires-supported-model-alias"}
         tool = "Agent"
         arguments = {"subagent_type": "general-purpose", "model": model, "effort": effort}
@@ -92,65 +77,90 @@ def json_command(args):
     return json.loads(proc.stdout)
 
 
-def paid_candidates(policy, task, tier, only, authorize_provider):
-    """Return an authorization decision before touching any model inventory."""
-    scope = "workspace" if policy.get("rule") else "personal"
-    provider, _, model = (only or "").partition("/")
-    if only is not None and (not provider or not model):
-        return {"action": "blocked", "reason": "model-requires-provider-and-id"}
-    family = provider_family(provider)
-    if provider in {"claude-code", "claude code"}:
-        only = "claude/" + model
-    if authorize_provider and (only is None or family != authorize_provider):
-        return {"action": "blocked", "reason": "authorization-requires-matching-model"}
-    if scope == "workspace":
-        if policy.get("rule") != "wb-free-pool-only" or tier is not None:
-            return {"action": "blocked", "reason": "policy-or-tier-not-supported"}
-        fallback = (policy.get("fallback") or {}).get("upstream")
-        family = family if only else fallback
-        if family not in (policy.get("allow") or {}).get("upstreams", []):
-            return {"action": "blocked", "reason": "workspace-upstream-not-authorized"}
-        if only is None and fallback == "codex":
-            only = "codex/" + WB_MODELS[task]
-        if not only or family not in {"codex", "claude"}:
-            return {"action": "blocked", "reason": "workspace-model-not-authorized"}
-        if family == "codex" and only.split("/", 1)[1] not in CODEX_MODELS:
-            return {"action": "blocked", "reason": "workspace-model-not-authorized"}
-        return {"specs": [only], "tier": None, "scope": scope}
-    if family in {"codex", "claude"}:
-        if authorize_provider != family:
-            return {"action": "blocked", "reason": "personal-upstream-requires-explicit-authorization"}
-        if tier is not None and (tier != 4 or task != "review"):
-            return {"action": "blocked", "reason": "model-not-authorized-for-tier"}
-        return {"specs": [only], "tier": tier, "scope": scope}
+def blocked(reason):
+    return {"action": "blocked", "reason": reason}
 
-    rank = tier or TASK_TIER[task]
+
+def personal_candidates(task, tier, key, wallets=None):
+    rule = CATALOG.tasks[task]
+    rank = tier or (CATALOG.rank.get(key) if key else None) or rule["personalTier"]
     if rank == 4 and task != "review":
-        return {"action": "blocked", "reason": "tier-4-requires-independent-review"}
-    # Tier four is an independent review stage. Its default reviewer uses a fixed plan model.
-    model_tier = 3 if rank == 4 else rank
-    if only:
-        if only in CATALOG["personalOptional"] and task == "review":
-            return {"action": "blocked", "reason": "review-requires-fixed-model"}
-        pinned_tier = CATALOG["personalOptional"].get(only)
-        if pinned_tier is None:
-            pinned_tier = next((n for n, rows in PERSONAL_MODELS.items() if only in rows), None)
-        if pinned_tier is None or (tier not in (None, 4) and tier != pinned_tier):
-            return {"action": "blocked", "reason": "model-not-authorized-for-tier"}
-        return {"specs": [only], "tier": 4 if tier == 4 else pinned_tier, "scope": scope}
-    specs = list(PERSONAL_MODELS[model_tier])
-    preferred = CATALOG["personalPreferred"].get(task)
-    if preferred in specs:
-        specs.remove(preferred)
-        specs.insert(0, preferred)
-    return {"specs": specs, "tier": rank, "scope": scope}
+        return blocked("tier-4-requires-independent-review")
+    if key:
+        if key not in CATALOG.rank or (tier not in (None, 4, CATALOG.rank[key])):
+            return blocked("model-not-authorized-for-tier")
+        if task == "review" and CATALOG.models[key].get("variableModel"):
+            return blocked("review-requires-fixed-model")
+        keys = [key]
+    else:
+        keys = list(CATALOG.tiers[min(rank, 3)])
+        preferred = rule.get("preferred")
+        if preferred in keys:
+            keys.remove(preferred)
+            keys.insert(0, preferred)
+    if wallets is not None:
+        if key is None and tier is None:
+            for higher in range(rank + 1, 4):
+                keys.extend(CATALOG.tiers[higher])
+        keys = [k for k in keys if CATALOG.providers[CATALOG.models[k]["provider"]]["wallet"] in wallets]
+        if not keys:
+            return blocked("no-authorized-personal-model-for-tier")
+    return {"specs": [CATALOG.spec(k) for k in keys], "tier": rank}
+
+
+def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=None, cwd=None):
+    key = CATALOG.find(only)
+    if only is not None and not key:
+        return blocked("unknown-model")
+    model = CATALOG.models.get(key, {})
+    family = model.get("provider")
+    if authorize_provider and family != authorize_provider:
+        return blocked("authorization-requires-matching-model")
+    if not policy.get("rule"):
+        if model.get("usage") == "upstream":
+            if authorize_provider != family:
+                return blocked("personal-upstream-requires-explicit-authorization")
+            if tier is not None and (tier != 4 or task != "review"):
+                return blocked("model-not-authorized-for-tier")
+            return {"specs": [CATALOG.spec(key)], "tier": tier, "scope": "personal"}
+        return dict(personal_candidates(task, tier, key), scope="personal")
+
+    if policy["rule"] != "wb-free-pool-only":
+        return blocked("workspace-policy-unresolved")
+    default = provider_family((policy.get("fallback") or {}).get("upstream"))
+    allowed = (policy.get("allow") or {}).get("upstreams", [])
+    target = family if model.get("usage") == "upstream" else default
+    if target not in allowed:
+        return blocked("workspace-upstream-not-authorized")
+    exhaustion = codex_exhaustion() if target == "codex" else None
+    if exhaustion:
+        if key and model.get("usage") == "upstream":
+            return dict(blocked("requested-model-quota-exhausted"), scope="workspace",
+                        model=CATALOG.spec(key), reset_at=exhaustion["reset_at"])
+        wallets = permitted_wallets(work_item, cwd) if work_item and cwd else None
+        details = grant_details(work_item, cwd) if wallets else None
+        if not details or not (wallets := wallets.intersection(details["wallets"])):
+            return dict(blocked("work-item-grant-required"), scope="workspace", reset_at=exhaustion["reset_at"])
+        selected = personal_candidates(task, tier, key if model.get("usage") == "personal" else None, wallets)
+        if "specs" in selected:
+            selected.update(workItem=work_item, grant=details)
+        return dict(selected, scope="workspace")
+
+    if tier is not None or (only and model.get("usage") != "upstream"):
+        return blocked("workspace-model-not-authorized")
+    key = key or CATALOG.tasks[task]["workspaceModel"]
+    if CATALOG.models[key]["provider"] != target:
+        return blocked("workspace-model-not-authorized")
+    return {"specs": [CATALOG.spec(key)], "tier": None, "scope": "workspace"}
 
 
 def prepare(specs, providers, models, effort, explicit_effort=False, inspect_only=False):
     skipped = []
     for spec in specs:
         provider, model = spec.split("/", 1)
-        variants = [provider, "codebuddy-local"] if provider == "codebuddy-code" else [provider]
+        family = provider_family(provider)
+        config = CATALOG.providers[family]
+        variants = CATALOG.hosts(family) if provider == family else [provider]
         for host in variants:
             info = providers.get(host, {})
             if info.get("status") != "available":
@@ -170,11 +180,11 @@ def prepare(specs, providers, models, effort, explicit_effort=False, inspect_onl
                 default = actual.get("defaultThinkingOptionId")
                 if default in levels:
                     settings["thinkingOptionId"] = default
-            if provider != "pi":
+            if config["modes"]:
                 available = {s.strip() for s in (info.get("modes") or "").split(",")}
-                choices = MODE_OPTIONS[provider_family(provider)]
+                choices = list(config["modes"])
                 if inspect_only:
-                    choices = (("Plan", "plan"), ("Plan Mode", "plan")) + choices
+                    choices = [("Plan", "plan"), ("Plan Mode", "plan")] + choices
                 mode = next((mid for label, mid in choices if label in available), None)
                 if mode is None:
                     skipped.append([host, model, "compatible-mode-not-listed"])
@@ -195,27 +205,31 @@ def review_constraints(decision, task):
 
 
 def resolve(policy, task, providers, models, *, tier=None, thinking=None, only=None,
-            parent_provider=None, authorize_provider=None):
+            parent_provider=None, authorize_provider=None, work_item=None, cwd=None):
     if task == "script":
         return {"action":"run-script"}
-    selection = paid_candidates(policy, task, tier, only, authorize_provider)
+    selection = paid_candidates(policy, task, tier, only, authorize_provider, work_item=work_item, cwd=cwd)
     if "action" in selection:
         return selection
     specs = selection["specs"]
     provider, model = specs[0].split("/", 1)
     family = provider_family(provider)
-    effort = thinking or ("high" if task in {"complex", "review"} else "medium")
-    native_eligible = task in NATIVE_TASKS and family in {"codex", "claude"}
+    effort = thinking or CATALOG.tasks[task]["thinking"]
+    native_eligible = CATALOG.tasks[task]["nativeDevelopment"] and CATALOG.providers[family].get("native")
     if native_eligible and not parent_provider:
         return {"action": "blocked", "reason": "parent-provider-unknown"}
     if native_eligible and provider_family(parent_provider) == family:
-        result = native_decision(family, model, effort)
+        result = native_decision(family, CATALOG.find(specs[0]), effort)
     else:
         catalog = providers() if callable(providers) else providers
         if native_eligible and provider_family(parent_provider) not in {"codex", "claude"} and parent_provider not in catalog:
             return {"action": "blocked", "reason": "parent-provider-unknown"}
         result = prepare(specs, catalog, models, effort, thinking is not None, task == "review")
-    result.update(scope=selection["scope"], tier=selection["tier"])
+    result.update({k: v for k, v in selection.items() if k != "specs"})
+    if result.get("grant") and result.get("provider") and result["tier"] != 4:
+        actual_rank = CATALOG.rank[CATALOG.find(result["provider"])]
+        if actual_rank != result["tier"]:
+            result.update(tier=actual_rank, fallbackReason="no-compatible-authorized-model-in-requested-tier")
     return review_constraints(result, task)
 
 
@@ -262,10 +276,11 @@ def check_child(argv):
         time.sleep(min(10,remaining))
 
 
-def route(argv, free_probe):
+def route(argv, free_probe, record=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cwd", required=True, help="Target task directory used for wallet authorization")
     ap.add_argument("--task", required=True, choices=TASKS)
+    ap.add_argument("--work-item", help="Work item for an approved, directory-bound WB wallet")
     ap.add_argument("--tier", type=int, choices=range(1, 5))
     ap.add_argument("--pool", choices=("auto","free","paid"), default="auto")
     ap.add_argument("--model", help="Permitted provider/model. Claude native uses claude/haiku, claude/sonnet or claude/opus.")
@@ -274,8 +289,15 @@ def route(argv, free_probe):
                     help="Explicit one-task personal authorization for the matching --model. Workspace policy still applies.")
     ap.add_argument("--thinking", choices=("low","medium","high","xhigh","max"))
     args = ap.parse_args(argv)
+    trace = {"status": "not-applicable", "probes": 0}
+
+    def finish(result):
+        if record and result["action"] in {"native-subagent", "create-child", "run-script"}:
+            result["decisionId"] = record(result, args.task, trace)
+        return result
+
     if args.task == "script":
-        return {"action":"run-script"}
+        return finish({"action": "run-script"})
     policy_script = Path(__file__).with_name("local-policy.py")
     try:
         policy = json_command([sys.executable, str(policy_script), "--cwd", args.cwd])
@@ -283,10 +305,11 @@ def route(argv, free_probe):
         return {"action":"blocked","reason":"workspace-policy-unresolved"}
     if no_workspace_policy(args.cwd, policy) or (policy.get("rule") and policy["rule"] != "wb-free-pool-only"):
         return {"action":"blocked","reason":"workspace-policy-unresolved"}
-    if args.tier and policy.get("rule"):
-        return {"action":"blocked","reason":"personal-tier-in-workspace"}
-    if args.authorize_provider and provider_family((args.model or "").partition("/")[0]) != args.authorize_provider:
-        return {"action":"blocked","reason":"authorization-requires-matching-model"}
+    key = CATALOG.find(args.model)
+    if args.model and not key:
+        return blocked("unknown-model")
+    if args.authorize_provider and (not key or CATALOG.models[key]["provider"] != args.authorize_provider):
+        return blocked("authorization-requires-matching-model")
     @lru_cache(maxsize=1)
     def providers():
         try:
@@ -302,54 +325,54 @@ def route(argv, free_probe):
                 rows = []
             if not isinstance(rows,list):
                 raise ValueError("unrecognized model catalog")
-            if prv == "pi":
+            endpoint = CATALOG.providers[provider_family(prv)].get("planEndpoint")
+            if endpoint:
                 cfg = Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home()/".pi/agent"))/"models.json"
                 try:
-                    step = json.loads(cfg.read_bytes()).get("providers", {}).get("stepfun", {})
-                    plan_path = urlsplit(step.get("baseUrl", "")).path.split("/")
-                except (OSError, ValueError):
-                    plan_path = []
-                if "step_plan" not in plan_path:
+                    step = json.loads(cfg.read_bytes()).get("providers", {}).get(endpoint["upstream"], {})
+                    base = step.get("baseUrl", "").rstrip("/")
+                except (AttributeError, OSError, ValueError):
+                    base = ""
+                if base not in {url.rstrip("/") for url in endpoint["baseUrls"]}:
                     rows = []
             cache[prv] = rows
         return cache[prv]
-    explicit = args.model
+    explicit_free = key and CATALOG.models[key]["usage"] == "free"
     allowed_free = not policy.get("rule") or (policy.get("allow") or {}).get("freePool") is True
-    if args.pool == "free" and args.tier:
-        return {"action":"blocked","reason":"free-and-paid-tier-conflict"}
-    if allowed_free and args.pool != "paid" and not args.tier:
-        cat = CATALOG
-        for candidate in cat["freePool"]["runtimeCandidates"]:
-            prv = candidate["provider"]
-            if explicit and not explicit.startswith(prv + "/"):
+    trace["status"] = "no-eligible-model" if allowed_free else "workspace-policy-disabled"
+    if allowed_free:
+        from dispatch_control import free_models
+        held = set()
+        for ref in CATALOG.free:
+            entry = CATALOG.models[ref]
+            provider = entry["provider"]
+            if provider in held or (explicit_free and ref != key):
                 continue
-            if args.pool == "auto" and args.task in ("algorithm","complex") and prv == "codebuddy-code":
+            if not explicit_free and args.task in entry.get("exceptTasks", []):
                 continue
-            mids = cat["whitelist"].get(prv,[])
-            if prv == "codebuddy-code":
-                mids = ["hy4flash-free"] if "hy4flash-free" in mids else []
-            else:
-                from dispatch_control import QODER_PREFERRED_MODEL, free_models
-                if providers().get(prv, {}).get("status") != "available":
-                    continue
-                live = [{"modelId":r["id"],"name":r["id"],"description":r.get("description")} for r in models(prv)]
-                free_ids = {r["modelId"] for r in free_models(live)}
-                mids = sorted((mid for mid in mids if mid in free_ids),key=lambda mid:mid!=QODER_PREFERRED_MODEL)
-            if explicit:
-                mids = [mid for mid in mids if prv+"/"+mid == explicit]
-            possible = [prv + "/" + mid for mid in mids]
-            # Check installed model and permission mode before spending a probe.
-            if not possible:
+            plan = prepare([CATALOG.spec(ref)], providers(), models, args.thinking or CATALOG.tasks[args.task]["thinking"],
+                           bool(args.thinking), args.task == "review")
+            if plan["action"] != "create-child":
                 continue
-            plan = prepare(possible, providers(), models, args.thinking or "medium", bool(args.thinking), args.task == "review")
-            if plan["action"] == "create-child":
-                mid = plan["provider"].split("/",1)[1]
-                receipt = free_probe(candidate["agent"],mid)
-                if receipt.get("eligible") and receipt.get("model") == mid:
-                    plan.update(scope="workspace" if policy.get("rule") else "personal", tier=0)
-                    return review_constraints(plan, args.task)
-    if args.pool == "free":
+            host, mid = plan["provider"].split("/", 1)
+            probe = CATALOG.providers[provider]["probe"]
+            rows = [{"modelId": r.get("id"), "name": r.get("id"), "description": r.get("description")}
+                    for r in models(host) if r.get("id") == mid]
+            if len(rows) != 1 or not free_models(rows):
+                continue
+            trace["probes"] += 1
+            receipt = free_probe(probe["agent"], mid)
+            if receipt.get("eligible") is True and receipt.get("model") == mid:
+                plan.update(scope="workspace" if policy.get("rule") else "personal", tier=0)
+                if receipt.get("modelIdentity"):
+                    trace["modelIdentity"] = receipt["modelIdentity"]
+                    plan["modelIdentity"] = receipt["modelIdentity"]
+                trace["status"] = "selected"
+                return finish(review_constraints(plan, args.task))
+            if receipt.get("reason") in {"backoff", "account-quota"}:
+                held.add(provider)
+    if args.pool == "free" or explicit_free:
         return {"action":"unavailable","reason":"no-eligible-free-model"}
-    return resolve(policy, args.task, providers, models, tier=args.tier, thinking=args.thinking,
-                   only=explicit, parent_provider=args.parent_provider or detect_parent(),
-                   authorize_provider=args.authorize_provider)
+    return finish(resolve(policy, args.task, providers, models, tier=args.tier, thinking=args.thinking,
+                   only=args.model, parent_provider=args.parent_provider or detect_parent(),
+                   authorize_provider=args.authorize_provider, work_item=args.work_item, cwd=args.cwd))

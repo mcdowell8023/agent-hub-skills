@@ -1,0 +1,261 @@
+import copy
+import json
+import os
+from contextlib import redirect_stdout
+from io import StringIO
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import dispatch_control as ctl
+import workflow_route as routing
+
+WB = {"rule": "wb-free-pool-only", "allow": {"upstreams": ["codex", "claude"], "freePool": True},
+      "fallback": {"upstream": "codex"}}
+FREE = "hy4flash-free"
+
+
+def inventory(policy, hosts):
+    def command(args):
+        if "--cwd" in args:
+            return policy
+        if "ls" in args:
+            return [{"provider": host, "status": "available", "modes": "Default, Plan"}
+                    for host in hosts]
+        return [{"id": model, "description": "0x Credit"} for model in hosts.get(args[-2], [])]
+    return command
+
+
+class PolicyCatalogTests(unittest.TestCase):
+    def test_explicit_paid_tier_and_paid_flag_try_free_first_in_both_scopes(self):
+        for policy, extra in [(WB, ["--model", "codex/gpt-6.1-terra"]),
+                              ({"rule": None}, ["--tier", "2", "--model", "codebuddy-code/glm-5.3-flash"])]:
+            with self.subTest(policy=policy), patch.object(routing, "json_command", side_effect=inventory(
+                    policy, {"codebuddy-local": [FREE]})):
+                out = routing.route(["--cwd", "/tmp/dummy", "--task", "read", "--pool", "paid", *extra],
+                                    lambda agent, mid: {"eligible": True, "model": mid})
+                self.assertEqual((out["provider"], out["tier"]), ("codebuddy-local/" + FREE, 0))
+
+    def test_qoder_alternate_is_verified_after_one_model_queues(self):
+        calls = []
+        def probe(agent, mid):
+            calls.append(mid)
+            return {"eligible": mid == "qfmodel", "model": mid, "reason": "model-queued"}
+        with patch.object(routing, "json_command", side_effect=inventory(
+                WB, {"qoderclicn": ["gfmodel", "qfmodel", "never-allow"]})):
+            result = routing.route(["--cwd", "/tmp/example", "--task", "read", "--pool", "free"], probe)
+            self.assertEqual(result.get("provider"), "qoderclicn/qfmodel")
+            self.assertEqual(calls, ["gfmodel", "qfmodel"])
+
+    def test_free_pool_refuses_unknown_requested_or_live_zero_rate(self):
+        rows = [{"modelId": "unapproved", "name": "Unapproved", "description": "0x Credit"}]
+        with patch.object(ctl, "qoder_models", return_value=rows), patch.object(ctl, "answer") as answer:
+            for requested in [None, "unapproved"]:
+                self.assertFalse(ctl.pool("qoder-cn", requested)["eligible"])
+            answer.assert_not_called()
+
+    def test_probe_requires_model_identity_and_zero_even_for_matching_nonce(self):
+        live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0x Credit"}]
+        for actual, allowed in [(None, False), ("unknown", False), ("GLM-5.3-Flash", True)]:
+            def reply(provider, cli, nonce):
+                return {"result": nonce, "total_credits": 0, "modelUsage": {actual: {}} if actual else {}}
+            with self.subTest(actual=actual), patch.object(ctl, "qoder_models", return_value=live), \
+                    patch.object(ctl, "answer", side_effect=reply):
+                self.assertEqual(ctl.pool("qoderclicn", "GLM-5.3-Flash")["eligible"], allowed)
+
+    def test_exhausted_alias_no_grant_never_checks_native(self):
+        with patch.object(routing, "json_command", side_effect=inventory(WB, {})), \
+                patch.object(routing, "codex_exhaustion", return_value={"reset_at": "later"}), \
+                patch.object(routing, "permitted_wallets", return_value=None), \
+                patch.object(routing, "native_codex_models", side_effect=AssertionError("spent Codex")):
+            result = routing.route(["--cwd", "~/wb", "--task", "development", "--parent-provider", "codex",
+                                    "--model", "codex-compact-400k/gpt-6.2-sol"], lambda *args: self.fail())
+            self.assertEqual(result["reason"], "requested-model-quota-exhausted")
+
+    def test_bound_grant_only_after_exhaustion_and_free_failure(self):
+        hosts = {"codebuddy-code": ["hy4flash"], "minimax-code": ["m:minimax:MiniMax-M3.1-Flash:v:thinking"]}
+        with patch.object(routing, "json_command", side_effect=inventory(WB, hosts)), \
+                patch.object(routing, "codex_exhaustion", return_value={"reset_at": "later"}), \
+                patch.object(routing, "permitted_wallets", return_value={"codebuddy-code"}) as grant, \
+                patch.object(routing, "grant_details", return_value={"wallets": ["codebuddy-code"], "scope": "spec"}):
+            args = ["--cwd", "~/wb/projects/w", "--task", "development", "--work-item", "T-1"]
+            result = routing.route(args, lambda *args: self.fail())
+            self.assertEqual((result["scope"], result["provider"]), ("workspace", "codebuddy-code/hy4flash"))
+            grant.assert_called_once_with("T-1", "~/wb/projects/w")
+            self.assertEqual(routing.route(args + ["--pool", "free"], lambda *a: self.fail())["action"], "unavailable")
+            grant.assert_called_once()
+
+    def test_catalog_detects_duplicate_keys_refs_modes_and_scope(self):
+        from dispatch_catalog import Catalog, CATALOG, load_catalog
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "bad.json")
+            path.write_text('{"models":{},"models":{}}')
+            with self.assertRaises(ValueError):
+                load_catalog(path)
+        for field in ["unknown", "duplicate", "cross-scope", "adapter", "required", "ambiguous"]:
+            with self.subTest(field=field):
+                data = copy.deepcopy(CATALOG.data)
+                key = data["freePool"][0]
+                free = data["models"][key]
+                if field == "unknown":
+                    data["freePool"].append("missing")
+                elif field == "duplicate":
+                    data["models"]["another-free"] = dict(free)
+                elif field == "cross-scope":
+                    data["tasks"]["fix"]["workspaceModel"] = key
+                elif field == "adapter":
+                    data["providers"][free["provider"]]["probe"]["adapter"] = "unimplemented"
+                elif field == "required":
+                    del free["id"]
+                else:
+                    data["providers"]["pi"]["aliases"].append("codex")
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+
+    def test_one_model_id_edit_changes_free_and_fingerprint(self):
+        from dispatch_catalog import Catalog, CATALOG
+        data = copy.deepcopy(CATALOG.data)
+        key = data["freePool"][0]
+        data["models"][key]["id"] = "new-provider-id"
+        changed = Catalog(data)
+        self.assertFalse(changed.spec(key).endswith(FREE))
+        self.assertNotEqual(changed.fingerprint, CATALOG.fingerprint)
+        self.assertEqual(changed.find(changed.spec(key)), key)
+
+    def test_session_default_is_a_cli_model_on_same_provider(self):
+        from dispatch_catalog import CATALOG, Catalog
+        name = CATALOG.providers["qoderclicn"]["sessionDefault"]
+        self.assertEqual(CATALOG.models[name]["provider"], "qoderclicn")
+        for ref in ("missing", CATALOG.free[0]):
+            data = copy.deepcopy(CATALOG.data)
+            data["providers"]["qoderclicn"]["sessionDefault"] = ref
+            with self.assertRaises(ValueError):
+                Catalog(data)
+
+    def test_formal_cli_records_a_private_auditable_decision(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                patch.object(routing, "json_command", side_effect=inventory(WB, {"codebuddy-code": [FREE]})), \
+                patch.object(ctl, "verified_candidate", return_value={"eligible": True, "model": FREE}), \
+                patch.object(sys, "argv", ["control", "route", "--cwd", "/tmp/sensitive-dir", "--task", "read"]):
+            buf = StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(ctl.main(), 0)
+            result = json.loads(buf.getvalue())
+            files = list(Path(tmp).rglob(result["decisionId"] + ".json"))
+            self.assertEqual(len(files), 1)
+            row = json.loads(files[0].read_text())
+            self.assertEqual((row["provider"], row["free"]["status"]), ("codebuddy-code/" + FREE, "selected"))
+            self.assertNotIn("sensitive-dir", json.dumps(row))
+            self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+
+    def test_promotion_is_a_single_free_pool_reference(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        key = CATALOG.find("codebuddy-code/hy4flash")
+        data["freePool"].insert(0, key)
+        promo = Catalog(data)
+        self.assertEqual(promo.rank[key], 1)
+        self.assertEqual(promo.free[0], key)
+        data["freePool"][0] = CATALOG.find("pi/stepfun/step-5")
+        with self.assertRaises(ValueError):
+            Catalog(data)
+
+    def test_rate_parser_rejects_ambiguous_malformed_and_conflicting_prices(self):
+        for text in ["1e0x Credit", "-0x Credit", "0x Credit / 1x Credit"]:
+            rows = [{"modelId": FREE, "name": FREE, "description": text}]
+            self.assertEqual(ctl.free_models(rows), [], text)
+
+    def test_raw_usage_and_assistant_model_mismatch(self):
+        with patch.object(ctl, "paseo_models", return_value=[{"id": FREE, "description": "0x Credit"}]):
+            for actual, expected in [(None, True), (FREE, True), ("renamed-by-provider", False)]:
+                def answer(probe, model, nonce):
+                    message = {"rawUsage": {"credit": 0}}
+                    if actual:
+                        message["model"] = actual
+                    return [{"type": "assistant", "message": message},
+                            {"type": "result", "result": nonce, "subtype": "success"}]
+                with patch.object(ctl, "answer", side_effect=answer):
+                    receipt = ctl.pool("codebuddy-code", FREE)
+                    self.assertEqual(receipt["eligible"], expected)
+                    self.assertEqual(receipt["modelIdentity"], "not-disclosed" if actual is None
+                                     else "match" if expected else "mismatch")
+
+    def test_wb_grant_can_use_higher_available_tier_only_without_pin(self):
+        hosts = {"codebuddy-code": ["glm-5.3-flash"]}
+        with patch.object(routing, "json_command", side_effect=inventory(WB, hosts)), \
+                patch.object(routing, "codex_exhaustion", return_value={"reset_at": "later"}), \
+                patch.object(routing, "grant_details", return_value={"wallets": ["codebuddy-code"], "scope": "spec"}), \
+                patch.object(routing, "permitted_wallets", return_value={"codebuddy-code"}):
+            args = ["--cwd", "~/wb", "--task", "development", "--parent-provider", "pi", "--work-item", "T-1"]
+            result = routing.route(args, lambda *a: self.fail())
+            self.assertEqual((result.get("provider"), result.get("tier")), ("codebuddy-code/glm-5.3-flash", 2))
+            self.assertEqual(result["fallbackReason"], "no-compatible-authorized-model-in-requested-tier")
+            self.assertEqual(routing.route(args + ["--tier", "1"], lambda *a: self.fail())["action"], "unavailable")
+
+    def test_switching_one_provider_host_uses_new_host_even_while_old_host_is_online(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["providers"]["codebuddy-code"]["primaryHost"] = "buddy-replacement"
+        config = Catalog(data)
+        calls = []
+        def hosted(host):
+            calls.append(host)
+            return [{"id": FREE, "description": "0x Credit"}]
+        with patch.object(routing, "CATALOG", config), patch.object(ctl, "CATALOG", config), \
+                patch.object(ctl, "paseo_models", side_effect=hosted), \
+                patch.object(routing, "json_command", side_effect=inventory(
+                    WB, {"codebuddy-code": [FREE], "buddy-replacement": [FREE]})):
+            out = routing.route(["--cwd", "/tmp/test", "--task", "read"],
+                                lambda a, m: {"eligible": True, "model": m})
+            self.assertEqual(out["provider"], "buddy-replacement/" + FREE)
+            self.assertTrue(ctl.current_candidate(config.free[0], {}))
+            self.assertEqual(calls, ["buddy-replacement"])
+            self.assertEqual(config.find("buddy-replacement/" + FREE), config.free[0])
+
+    def test_zero_is_exact_even_when_binary_float_would_underflow(self):
+        rates = [{"modelId": FREE, "name": FREE, "description": "0." + "0" * 350 + "1x Credit"}]
+        self.assertEqual(ctl.free_models(rates), [])
+        self.assertFalse(ctl.probe_result({"total_credits": "1e-5000", "modelUsage": {"m": {}},
+                                         "result": "RIFT_OK"}, "qoder-acp", "RIFT_OK", {"m"}))
+
+    def test_catalog_list_includes_resolved_hosts_keys_and_order_without_network(self):
+        with patch.object(sys, "argv", ["dispatch_control", "catalog-check", "--list"]), \
+                patch.object(ctl.subprocess, "run", side_effect=AssertionError("catalog touches network")):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(ctl.main(), 0)
+        listing = json.loads(output.getvalue())
+        self.assertEqual(listing["models"][listing["freePool"][0]]["id"], FREE)
+        self.assertIn("hosts", listing["models"][listing["freePool"][0]])
+        self.assertIn("1", listing["personalTiers"])
+
+    def test_personal_plan_uses_registered_endpoint_in_temporary_pi_config(self):
+        hosts = {"pi": ["stepfun/step-5"]}
+        args = ["--cwd", "/tmp/example", "--task", "complex", "--parent-provider", "pi"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PI_CODING_AGENT_DIR": tmp}), \
+                patch.object(routing, "json_command", side_effect=inventory({"rule": None}, hosts)):
+            for url, action in [("https://api.stepfun.com/step_plan", "create-child"),
+                                ("https://arbitrary.example/step_plan", "unavailable"),
+                                ("http://api.stepfun.com/step_plan", "unavailable"),
+                                ("https://api.stepfun.com/step_plan/../payg", "unavailable")]:
+                with self.subTest(url=url):
+                    Path(tmp, "models.json").write_text(json.dumps({"providers": {"stepfun": {"baseUrl": url}}}))
+                    self.assertEqual(routing.route(args, lambda *a: self.fail())["action"], action)
+
+    def test_conflicting_dollar_charge_rejects_zero_credits(self):
+        data = {"result": "ok", "modelUsage": {"m": {}}, "total_credits": 0, "total_cost_usd": 5}
+        self.assertFalse(ctl.probe_result(data, "qoder-acp", "ok", {"m"}))
+
+    def test_explicit_codex_exhaustion_cannot_spend_even_an_approved_different_wallet(self):
+        hosts = {"codebuddy-code": ["hy4flash"]}
+        with patch.object(routing, "json_command", side_effect=inventory(WB, hosts)), \
+                patch.object(routing, "codex_exhaustion", return_value={"reset_at": "later"}), \
+                patch.object(routing, "permitted_wallets", side_effect=AssertionError("pinned Codex wallet")), \
+                patch.object(routing, "grant_details", side_effect=AssertionError("pinned Codex wallet")):
+            for model in ["codex/gpt-6.2-sol", "codex-compact-400k/gpt-6.2-sol", "codex-deep"]:
+                args = ["--cwd", "~/wb", "--task", "development", "--parent-provider", "codex",
+                        "--work-item", "T-1", "--model", model]
+                out = routing.route(args, lambda *a: self.fail())
+                self.assertEqual(out["reason"], "requested-model-quota-exhausted")

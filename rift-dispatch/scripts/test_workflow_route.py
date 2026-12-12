@@ -34,6 +34,11 @@ def models(provider):
 
 
 class Routes(unittest.TestCase):
+    def setUp(self):
+        quota = patch("workflow_route.codex_exhaustion", return_value=None)
+        quota.start()
+        self.addCleanup(quota.stop)
+
     def pick(self,policy,task,**kw):
         return resolve(policy,task,PROVIDERS,models,**{"parent_provider":"pi", **kw})
 
@@ -148,13 +153,15 @@ class Routes(unittest.TestCase):
                 patch("workflow_route.json_command",side_effect=OSError()):
             self.assertIsNone(detect_parent())
 
-    def test_native_cli_route_uses_local_model_catalog_without_paseo(self):
+    def test_native_cli_uses_local_codex_catalog_after_paseo_free_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp,"models_cache.json").write_text(json.dumps({"models":[
                 {"slug":"gpt-6.2-sol","supported_reasoning_levels":[{"effort":"medium"}]}]}))
             def command(args):
                 if "--cwd" in args:
                     return WB
+                if args[:3] == ["paseo", "provider", "ls"]:
+                    return []
                 self.fail("unexpected external catalog or probe " + str(args))
             with patch.dict(os.environ,{"CODEX_HOME":tmp,"CODEX_THREAD_ID":"id"},clear=True), \
                     patch("workflow_route.json_command",side_effect=command):

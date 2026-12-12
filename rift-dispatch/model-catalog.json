@@ -1,74 +1,312 @@
 {
-  "version": "2026-12-12-native-workflow",
-  "freePool": {
-    "runtimeCandidates": [
-      {
+  "version": 2,
+  "providers": {
+    "codebuddy-code": {
+      "billing": "personal",
+      "wallet": "codebuddy-code",
+      "hosts": [
+        "codebuddy-local"
+      ],
+      "aliases": [],
+      "modes": [
+        [
+          "Bypass Permissions",
+          "bypassPermissions"
+        ],
+        [
+          "Full Access",
+          "fullAccess"
+        ],
+        [
+          "Always Ask",
+          "default"
+        ],
+        [
+          "Default",
+          "default"
+        ]
+      ],
+      "probe": {
         "agent": "codebuddy",
-        "provider": "codebuddy-code",
-        "admission": "exact-output-and-zero-credit"
-      },
-      {
-        "agent": "qoder-cn",
-        "provider": "qoderclicn",
-        "admission": "live-zero-rate-then-exact-output-and-zero-credit"
+        "cli": "codebuddy",
+        "adapter": "codebuddy"
       }
-    ]
+    },
+    "qoderclicn": {
+      "billing": "free",
+      "hosts": [],
+      "aliases": [],
+      "modes": [
+        [
+          "Bypass Permissions",
+          "yolo"
+        ],
+        [
+          "Default",
+          "default"
+        ]
+      ],
+      "probe": {
+        "agent": "qoder-cn",
+        "cli": "qoderclicn",
+        "adapter": "qoder-acp"
+      },
+      "sessionDefault": "qoder-glm"
+    },
+    "minimax-code": {
+      "billing": "personal",
+      "wallet": "minimax-code",
+      "hosts": [],
+      "aliases": [],
+      "modes": [
+        [
+          "Default",
+          "default"
+        ]
+      ]
+    },
+    "pi": {
+      "billing": "personal",
+      "wallet": "pi/stepfun",
+      "hosts": [],
+      "aliases": [],
+      "modes": [],
+      "planEndpoint": {
+        "upstream": "stepfun",
+        "baseUrls": [
+          "https://api.stepfun.com/step_plan"
+        ]
+      }
+    },
+    "codex": {
+      "billing": "upstream",
+      "hosts": [
+        "codex-compact-400k"
+      ],
+      "aliases": [],
+      "modes": [
+        [
+          "Full Access",
+          "full-access"
+        ],
+        [
+          "Default Permissions",
+          "auto"
+        ]
+      ],
+      "native": "codex"
+    },
+    "claude": {
+      "billing": "upstream",
+      "hosts": [],
+      "aliases": [
+        "claude-code",
+        "claude code"
+      ],
+      "modes": [
+        [
+          "Bypass",
+          "bypassPermissions"
+        ],
+        [
+          "Bypass Permissions",
+          "bypassPermissions"
+        ],
+        [
+          "Always Ask",
+          "default"
+        ],
+        [
+          "Default",
+          "default"
+        ]
+      ],
+      "native": "claude"
+    }
   },
-  "whitelist": {
-    "codebuddy-code": [
-      "hy4flash-free",
-      "hy4flash",
-      "glm-5.3-flash",
-      "deepseek-v4.1-flash"
-    ],
-    "qoderclicn": [
-      "gfmodel",
-      "qmodel_38max",
-      "qfmodel"
-    ]
+  "models": {
+    "buddy-free": {
+      "provider": "codebuddy-code",
+      "id": "hy4flash-free",
+      "usage": "free",
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "qoder-glm": {
+      "provider": "qoderclicn",
+      "id": "gfmodel",
+      "usage": "free",
+      "cliName": "GLM-5.3-Flash"
+    },
+    "qoder-max": {
+      "provider": "qoderclicn",
+      "id": "qmodel_38max",
+      "usage": "free",
+      "cliName": "Qwen3.8-Max"
+    },
+    "qoder-flash": {
+      "provider": "qoderclicn",
+      "id": "qfmodel",
+      "usage": "free",
+      "cliName": "Qwen3.8-Flash"
+    },
+    "minimax-fast": {
+      "provider": "minimax-code",
+      "id": "m:minimax:MiniMax-M3.1-Flash:v:thinking",
+      "usage": "personal"
+    },
+    "step-fast": {
+      "provider": "pi",
+      "id": "stepfun/step-3.7-flash",
+      "usage": "personal"
+    },
+    "buddy-fast": {
+      "provider": "codebuddy-code",
+      "id": "hy4flash",
+      "usage": "personal"
+    },
+    "buddy-glm": {
+      "provider": "codebuddy-code",
+      "id": "glm-5.3-flash",
+      "usage": "personal"
+    },
+    "buddy-deepseek": {
+      "provider": "codebuddy-code",
+      "id": "deepseek-v4.1-flash",
+      "usage": "personal"
+    },
+    "step-deep": {
+      "provider": "pi",
+      "id": "stepfun/step-5",
+      "usage": "personal"
+    },
+    "step-router": {
+      "provider": "pi",
+      "id": "stepfun/step-router-v1",
+      "usage": "personal",
+      "variableModel": true
+    },
+    "codex-read": {
+      "provider": "codex",
+      "id": "gpt-6-luna",
+      "usage": "upstream"
+    },
+    "codex-routine": {
+      "provider": "codex",
+      "id": "gpt-6.1-terra",
+      "usage": "upstream"
+    },
+    "codex-deep": {
+      "provider": "codex",
+      "id": "gpt-6.2-sol",
+      "usage": "upstream"
+    },
+    "codex-previous": {
+      "provider": "codex",
+      "id": "gpt-6.1-sol",
+      "usage": "upstream"
+    },
+    "claude-haiku": {
+      "provider": "claude",
+      "id": "claude-haiku-5-5",
+      "usage": "upstream",
+      "nativeId": "haiku"
+    },
+    "claude-sonnet": {
+      "provider": "claude",
+      "id": "claude-sonnet-5-5",
+      "usage": "upstream",
+      "nativeId": "sonnet"
+    },
+    "claude-opus": {
+      "provider": "claude",
+      "id": "claude-opus-5-5",
+      "usage": "upstream",
+      "nativeId": "opus"
+    }
   },
-  "wbCodex": {
-    "routine": "gpt-6.1-terra",
-    "read": "gpt-6-luna",
-    "verification": "gpt-6.1-terra",
-    "fix": "gpt-6.1-terra",
-    "algorithm": "gpt-6.2-sol",
-    "development": "gpt-6.2-sol",
-    "complex": "gpt-6.2-sol",
-    "mixed": "gpt-6.2-sol",
-    "review": "gpt-6.2-sol"
-  },
-  "personalEntry": {
-    "routine": 1,
-    "read": 1,
-    "verification": 2,
-    "fix": 2,
-    "algorithm": 2,
-    "development": 1,
-    "mixed": 1,
-    "complex": 3,
-    "review": 4
+  "freePool": [
+    "buddy-free",
+    "qoder-glm",
+    "qoder-max",
+    "qoder-flash"
+  ],
+  "tasks": {
+    "routine": {
+      "workspaceModel": "codex-routine",
+      "personalTier": 1,
+      "thinking": "medium",
+      "nativeDevelopment": true
+    },
+    "read": {
+      "workspaceModel": "codex-read",
+      "personalTier": 1,
+      "thinking": "medium",
+      "nativeDevelopment": false,
+      "preferred": "step-fast"
+    },
+    "verification": {
+      "workspaceModel": "codex-routine",
+      "personalTier": 2,
+      "thinking": "medium",
+      "nativeDevelopment": false
+    },
+    "fix": {
+      "workspaceModel": "codex-routine",
+      "personalTier": 2,
+      "thinking": "medium",
+      "nativeDevelopment": true
+    },
+    "algorithm": {
+      "workspaceModel": "codex-deep",
+      "personalTier": 2,
+      "thinking": "medium",
+      "nativeDevelopment": true,
+      "preferred": "buddy-deepseek"
+    },
+    "development": {
+      "workspaceModel": "codex-deep",
+      "personalTier": 1,
+      "thinking": "medium",
+      "nativeDevelopment": true
+    },
+    "mixed": {
+      "workspaceModel": "codex-deep",
+      "personalTier": 1,
+      "thinking": "medium",
+      "nativeDevelopment": true,
+      "preferred": "step-fast"
+    },
+    "complex": {
+      "workspaceModel": "codex-deep",
+      "personalTier": 3,
+      "thinking": "high",
+      "nativeDevelopment": true
+    },
+    "review": {
+      "workspaceModel": "codex-deep",
+      "personalTier": 4,
+      "thinking": "high",
+      "nativeDevelopment": false
+    }
   },
   "personalTiers": {
     "1": [
-      "minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking",
-      "pi/stepfun/step-3.7-flash",
-      "codebuddy-code/hy4flash"
+      "minimax-fast",
+      "step-fast",
+      "buddy-fast"
     ],
     "2": [
-      "codebuddy-code/glm-5.3-flash",
-      "codebuddy-code/deepseek-v4.1-flash"
+      "buddy-glm",
+      "buddy-deepseek"
     ],
     "3": [
-      "pi/stepfun/step-5"
+      "step-deep"
     ]
   },
-  "personalPreferred": {
-    "read": "pi/stepfun/step-3.7-flash",
-    "mixed": "pi/stepfun/step-3.7-flash",
-    "algorithm": "codebuddy-code/deepseek-v4.1-flash"
-  },
   "personalOptional": {
-    "pi/stepfun/step-router-v1": 1
+    "step-router": 1
   }
 }

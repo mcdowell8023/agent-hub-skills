@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from dispatch_catalog import CATALOG
 from dispatch_control import recovery
 
 
@@ -59,7 +60,8 @@ def handle(agent, diagnostic, apply, run, observed=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--agent", required=True, choices=("qoder-cn", "codebuddy"))
+    agents = [p["probe"]["agent"] for p in CATALOG.providers.values() if "probe" in p]
+    ap.add_argument("--agent", required=True, choices=agents)
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--stamp", help="Account stamp recorded before the failed call")
     ap.add_argument("--status", action="store_true")

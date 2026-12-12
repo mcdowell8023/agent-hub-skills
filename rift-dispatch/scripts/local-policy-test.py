@@ -63,6 +63,22 @@ with tempfile.TemporaryDirectory() as t:
     rc, out, raw = run(home, home / 'company/projects/app', S.parent / 'policy.local.example.json')
     check(rc == 0, f'示例文件必须合法：{raw}')
 
+    # A task reference follows the active catalog; it cannot widen the allowed provider.
+    reference = {'upstream':'codex','modelFromTask':'verification','thinking':'medium'}
+    routed = dict(rule, allow={'upstreams':['codex'],'freePool':True}, fallback=reference)
+    pol.write_text(json.dumps({'rules':[routed]}))
+    rc, out, raw = run(home, home/'company')
+    check(rc == 0 and out and out['fallback']['model'], f'应解析任务引用：{raw}')
+    for invalid in (dict(reference,modelFromTask='not-defined'), dict(reference,model='old-id'),
+                    dict(reference,upstream='claude')):
+        pol.write_text(json.dumps({'rules':[dict(routed,fallback=invalid)]}))
+        rc, out, raw = run(home,home/'company')
+        check(rc == 2 and out and not out.get('ok'), f'错误引用必须拒绝：{raw}')
+    for key,value in [('when','invalid'),('allow',{'freePool':'false','upstreams':['codex']})]:
+        pol.write_text(json.dumps({'rules':[dict(routed,**{key:value})]}))
+        rc,out,raw = run(home,home/'company')
+        check(rc == 2 and out and not out.get('ok'), f'错误策略形状必须返回 JSON：{raw}')
+
 print('=== local-policy.py 离线测试 ===')
 print('✅ 全部通过' if not fails else '\n'.join('❌ ' + f for f in fails))
 sys.exit(1 if fails else 0)

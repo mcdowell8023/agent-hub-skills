@@ -1,4 +1,5 @@
 """Bounded noninteractive CLI calls. Only synthetic probe output is parsed."""
+from decimal import Decimal
 import json
 import os
 import selectors
@@ -29,9 +30,9 @@ def process(argv, cwd, stderr=subprocess.DEVNULL):
         proc.stdout.close()
 
 
-def qoder_models():
+def qoder_models(cli):
     with tempfile.TemporaryDirectory(prefix="rift-catalog-") as cwd, \
-            process(["qoderclicn", "--acp"], cwd) as proc, selectors.DefaultSelector() as selector:
+            process([cli, "--acp"], cwd) as proc, selectors.DefaultSelector() as selector:
         selector.register(proc.stdout, selectors.EVENT_READ)
         pending = bytearray()
 
@@ -67,6 +68,15 @@ def qoder_models():
         return rows
 
 
+def paseo_models(provider):
+    output = subprocess.run(["paseo", "provider", "models", provider, "--json"],
+                            capture_output=True, timeout=15, check=True)
+    rows = json.loads(output.stdout)
+    if not isinstance(rows, list):
+        raise ValueError("Paseo did not provide a model catalog")
+    return rows
+
+
 class ProbeFailure(ValueError):
     def __init__(self, diagnostic):
         super().__init__("provider probe failed")
@@ -77,18 +87,20 @@ def decode_answer(rc, stdout, stderr):
     if rc or not stdout.strip():
         raise ProbeFailure((stderr or stdout)[:16384].decode(errors="replace"))
     try:
-        result = json.loads(stdout)
+        result = json.loads(stdout, parse_float=Decimal)
     except ValueError:
         raise ProbeFailure((stderr or stdout)[:16384].decode(errors="replace")) from None
     return result
 
 
-def answer(provider, model, nonce):
-    if provider == "qoder-cn":
-        argv = ["qoderclicn", "-p", "--no-session-persistence", "--max-model-request-retries", "0",
+def answer(config, model, nonce):
+    if config["adapter"] == "qoder-acp":
+        argv = [config["cli"], "-p", "--no-session-persistence", "--max-model-request-retries", "0",
                 "-m", model, "--tools", "", "-o", "json"]
+    elif config["adapter"] == "codebuddy":
+        argv = [config["cli"], "-p", "--model", model, "--tools", "", "--output-format", "json"]
     else:
-        argv = ["codebuddy", "-p", "--model", model, "--tools", "", "--output-format", "json"]
+        raise ValueError("unsupported probe adapter")
     argv.extend(["--", "Reply with exactly " + nonce])
     with tempfile.TemporaryDirectory(prefix="rift-answer-") as cwd, process(argv, cwd, subprocess.PIPE) as proc:
         raw, error = proc.communicate(timeout=45)

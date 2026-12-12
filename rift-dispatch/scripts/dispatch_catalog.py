@@ -1,0 +1,178 @@
+"""Validate and resolve the dispatch inventory without contacting providers."""
+import argparse
+from functools import cache
+import hashlib
+import json
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def names(items, field):
+    require(isinstance(items, list) and all(isinstance(s, str) and s.strip() for s in items)
+            and len(items) == len(set(items)), f"invalid or duplicate values in {field}")
+    return items
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate key: {key}")
+        result[key] = value
+    return result
+
+
+class Catalog:
+    def __init__(self, data):
+        self.data = data
+        try:
+            self._index(data)
+        except (KeyError, AttributeError, TypeError) as exc:
+            raise ValueError(f"invalid dispatch catalog field: {exc}") from exc
+        self.fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def _index(self, data):
+        require(data["version"] == 2, "unsupported catalog version")
+        self.providers = data["providers"]
+        self.models = data["models"]
+        self.tasks = data["tasks"]
+        self.free = names(data["freePool"], "freePool")
+        self.families = {}
+        self.by_name = {}
+        for provider, info in self.providers.items():
+            require(info["billing"] in {"personal", "upstream", "free"}, f"invalid billing for {provider}")
+            hosts = names(self.hosts(provider), "hosts")
+            aliases = [*hosts, *names(info["aliases"], "aliases")]
+            if provider not in hosts:
+                aliases.append(provider)
+            if info["billing"] == "personal":
+                require(bool(info["wallet"]), f"missing wallet for {provider}")
+            if "planEndpoint" in info:
+                endpoint = info["planEndpoint"]
+                require(info["billing"] == "personal" and isinstance(endpoint["upstream"], str)
+                        and endpoint["upstream"], f"invalid plan endpoint for {provider}")
+                urls = names(endpoint["baseUrls"], "baseUrls")
+                require(bool(urls), f"missing plan endpoint URL for {provider}")
+                for url in urls:
+                    parts = urlsplit(url)
+                    require(parts.scheme == "https" and parts.hostname and not parts.username
+                            and not parts.password and not parts.query and not parts.fragment,
+                            f"invalid plan endpoint URL for {provider}")
+            if "probe" in info:
+                probe = info["probe"]
+                require(probe["adapter"] in {"codebuddy", "qoder-acp"}, "unsupported probe adapter")
+                require(isinstance(probe["cli"], str) and probe["cli"] and isinstance(probe["agent"], str)
+                        and probe["agent"], f"invalid probe for {provider}")
+                aliases.extend({probe["agent"], probe["cli"]} - set(aliases))
+            require(len(aliases) == len(set(aliases)), f"duplicate alias for {provider}")
+            for alias in aliases:
+                require(alias == alias.lower() and alias not in self.families, f"ambiguous provider: {alias}")
+                self.families[alias] = provider
+            require(info.get("native") in (None, "codex", "claude"), "unsupported native adapter")
+            require(isinstance(info["modes"], list) and all(
+                isinstance(pair, list) and len(pair) == 2 and all(isinstance(s, str) and s for s in pair)
+                for pair in info["modes"]), f"invalid modes for {provider}")
+            names([label for label, _ in info["modes"]], "mode labels")
+        for key, model in self.models.items():
+            provider = model["provider"]
+            info = self.providers[provider]
+            usage = model["usage"]
+            require(isinstance(key, str) and key and "/" not in key, f"invalid key: {key}")
+            require(isinstance(model["id"], str) and model["id"], f"invalid id: {key}")
+            require(usage in {"free", "personal", "upstream"} and (
+                (usage == "free" and "probe" in info) or (usage != "free" and usage == info["billing"])),
+                f"scope mismatch: {key}")
+            if usage == "personal" and info.get("planEndpoint"):
+                require(model["id"].startswith(info["planEndpoint"]["upstream"] + "/"),
+                        f"model outside plan endpoint: {key}")
+            if usage == "free" and info["probe"]["adapter"] == "qoder-acp":
+                require(isinstance(model["cliName"], str) and model["cliName"], f"missing CLI name: {key}")
+            for alias in {model["id"], model.get("cliName", model["id"]), model.get("nativeId", model["id"])}:
+                require((provider, alias) not in self.by_name, f"ambiguous model: {provider}/{alias}")
+                self.by_name[provider, alias] = key
+            require(set(names(model.get("exceptTasks", []), "exceptTasks")) <= self.tasks.keys(),
+                    f"unknown task: {key}")
+        for provider, info in self.providers.items():
+            if info.get("probe", {}).get("adapter") == "qoder-acp":
+                default = self.models[info["sessionDefault"]]
+                require(default["provider"] == provider and default.get("cliName"),
+                        f"invalid session default: {provider}")
+        for key in self.free:
+            row = self.models[key]
+            probe = self.providers[row["provider"]].get("probe")
+            require(probe and (probe["adapter"] != "qoder-acp" or row.get("cliName")),
+                    f"free admission adapter and CLI model required: {key}")
+        self.tiers = {int(n): names(keys, "tier") for n, keys in data["personalTiers"].items()}
+        require(set(self.tiers) == {1, 2, 3} and all(self.tiers.values()), "expected personal tiers 1-3")
+        self.rank = {}
+        entries = [(key, n) for n, keys in self.tiers.items() for key in keys]
+        for key, n in [*entries, *data["personalOptional"].items()]:
+            require(key not in self.rank and type(n) is int and n in self.tiers
+                    and self.models[key]["usage"] == "personal", f"invalid personal reference: {key}")
+            self.rank[key] = n
+        for task, rule in self.tasks.items():
+            require(self.models[rule["workspaceModel"]]["usage"] == "upstream", f"invalid workspace model: {task}")
+            tier = rule["personalTier"]
+            require(type(tier) is int and (tier in self.tiers or (task == "review" and tier == 4))
+                    and rule["thinking"] in ("low", "medium", "high", "xhigh", "max")
+                    and isinstance(rule["nativeDevelopment"], bool), f"invalid task rule: {task}")
+            require(task != "review" or not rule["nativeDevelopment"], "review needs independent session")
+            if "preferred" in rule:
+                require(rule["preferred"] in self.tiers.get(tier, []), f"invalid preferred model: {task}")
+
+    def hosts(self, provider):
+        info = self.providers[provider]
+        return [info.get("primaryHost", provider), *names(info["hosts"], "hosts")]
+
+    def family(self, name):
+        return self.families.get((name or "").strip().lower())
+
+    def find(self, value, provider=None):
+        if provider:
+            return self.by_name.get((self.family(provider), value))
+        if value in self.models:
+            return value
+        host, _, model = (value or "").partition("/")
+        return self.by_name.get((self.family(host), model))
+
+    def spec(self, key):
+        model = self.models[key]
+        return model["provider"] + "/" + model["id"]
+
+
+def load_catalog(path=None):
+    path = path or Path(__file__).resolve().parents[1] / "model-catalog.json"
+    return Catalog(json.loads(Path(path).read_bytes(), object_pairs_hook=unique))
+
+
+def catalog_check(argv):
+    parser = argparse.ArgumentParser(description="Validate or display a dispatch catalog offline.")
+    parser.add_argument("--file", type=Path)
+    parser.add_argument("--list", action="store_true", help="List the resolved models, free order and tiers")
+    args = parser.parse_args(argv)
+    try:
+        catalog = load_catalog(args.file)
+        report = {"valid": True, "models": len(catalog.models), "fingerprint": catalog.fingerprint}
+        if args.list:
+            report.update(models={key: {"provider": row["provider"], "id": row["id"],
+                                        "hosts": catalog.hosts(row["provider"])}
+                                  for key, row in catalog.models.items()},
+                          freePool=catalog.free, personalTiers=catalog.tiers,
+                          personalOptional=catalog.data["personalOptional"])
+        print(json.dumps(report, indent=2 if args.list else None))
+        return 0
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"valid": False, "reason": str(exc)}))
+        return 2
+
+
+@cache
+def __getattr__(name):
+    # Let catalog-check lint a proposed repair even if the installed inventory is invalid.
+    if name == "CATALOG":
+        return load_catalog()
+    raise AttributeError(name)

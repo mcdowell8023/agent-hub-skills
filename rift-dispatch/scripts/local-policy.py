@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rift-dispatch 本地用户策略（SKILL §3.2g，最高优先级）—— 派发前跑一次，打印命中的规则。
+"""Read the local workspace policy and resolve catalog-backed fallback references.
 
   python3 scripts/local-policy.py --cwd <派发工作目录> [--file <策略文件>]
 
@@ -32,17 +32,35 @@ def load(path):
     if not isinstance(rules, list):
         raise PolicyError(f'{path}: 顶层必须是 {{"rules": [...]}}')
     for i, r in enumerate(rules):
-        roots = (r.get('when') or {}).get('workspaceUnder') if isinstance(r, dict) else None
+        when = r.get('when') if isinstance(r, dict) else None
+        roots = when.get('workspaceUnder') if isinstance(when, dict) else None
         allow = r.get('allow') if isinstance(r, dict) else None
         if not isinstance(r, dict) or not isinstance(r.get('id'), str) or not r['id']:
             raise PolicyError(f'{path}: rules[{i}] 缺 id')
         if not isinstance(roots, list) or not roots or not all(isinstance(x, str) for x in roots):
             raise PolicyError(f'{path}: rules[{i}].when.workspaceUnder 必须是非空字符串数组')
-        if not isinstance(allow, dict) or not isinstance(allow.get('upstreams', []), list):
+        if (not isinstance(allow, dict) or not isinstance(allow.get('upstreams', []), list)
+                or not all(isinstance(x, str) and x for x in allow.get('upstreams', []))
+                or not isinstance(allow.get('freePool', False), bool)):
             raise PolicyError(f'{path}: rules[{i}].allow.upstreams 必须是数组')
         fb = r.get('fallback')
-        if fb is not None and not (isinstance(fb, dict) and all(isinstance(fb.get(k), str) for k in ('upstream', 'model', 'thinking'))):
-            raise PolicyError(f'{path}: rules[{i}].fallback 需要 upstream / model / thinking 三个字符串')
+        if fb is None:
+            continue
+        if not isinstance(fb, dict) or not all(isinstance(fb.get(k), str) and fb[k] for k in ('upstream', 'thinking')):
+            raise PolicyError(f'{path}: rules[{i}].fallback 缺 upstream 或 thinking')
+        if ('model' in fb) == ('modelFromTask' in fb):
+            raise PolicyError(f'{path}: rules[{i}].fallback 必须在 model 和 modelFromTask 之间选一个')
+        if 'modelFromTask' in fb:
+            try:
+                from dispatch_catalog import CATALOG
+                model = CATALOG.models[CATALOG.tasks[fb['modelFromTask']]['workspaceModel']]
+                if model['provider'] != fb['upstream'] or model['provider'] not in allow.get('upstreams', []):
+                    raise ValueError('任务的模型与授权 provider 不符')
+                r['fallback'] = {'upstream': fb['upstream'], 'model': model['id'], 'thinking': fb['thinking']}
+            except (KeyError, TypeError, ValueError) as err:
+                raise PolicyError(f'{path}: rules[{i}].fallback 引用无效：{err}') from err
+        elif not isinstance(fb['model'], str) or not fb['model']:
+            raise PolicyError(f'{path}: rules[{i}].fallback.model 必须是有效的型号')
     return data
 
 
