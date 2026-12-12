@@ -5,7 +5,7 @@
       "id": "example-company-free-or-codex",
       "when": { "workspaceUnder": ["~/company"] },
       "allow": { "upstreams": ["claude", "codex"], "freePool": true },
-      "fallback": { "upstream": "codex", "model": "gpt-6.2-sol", "thinking": "xhigh" },
+      "fallback": { "upstream": "codex", "model": "gpt-6.2-sol", "thinking": "medium" },
       "reason": "示例：公司目录只用 Claude / Codex 和此刻确实免费的免费池条目；免费池后第一优先 Codex"
     }
   ]

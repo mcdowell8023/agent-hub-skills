@@ -11,7 +11,7 @@ import re, sys, pathlib, textwrap
 from datetime import datetime as DT
 
 B = pathlib.Path(__file__).resolve().parent.parent
-SRC = (B / 'SKILL.md').read_text()
+SRC = (B / 'ROUTING-REFERENCE.md').read_text()
 BODY = re.search(r"## 2\. 决策流程.*?```python\n(.*?)\n```", SRC, re.S).group(1)
 
 class Blocked(Exception): pass

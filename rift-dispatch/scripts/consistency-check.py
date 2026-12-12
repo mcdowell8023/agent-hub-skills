@@ -19,7 +19,7 @@ import ast, json, re, sys, pathlib
 
 B = pathlib.Path(__file__).resolve().parent.parent      # 🔴 相对自身定位，⛔ 不硬编码
 d = json.load(open(B/'model-catalog.json'))
-S = (B/'SKILL.md').read_text()
+S = (B/'ROUTING-REFERENCE.md').read_text()
 R = (B/'model-routing.md').read_text()
 PI = pathlib.Path.home()/'.pi/agent/models.json'
 pi = json.load(open(PI)) if PI.exists() else None

@@ -326,6 +326,10 @@
     "codebuddyDefaultModelNote": "📜 2026-08-28 曾从 deepseek-v4-flash 改为 glm-5.3-flash（T1）；🔴 2026-09-10 起 T1 主落点换成 deepseek-v4.1-flash，cb 上因 v4.1 涨价（0.11x > glm 0.06x）改用同档 glm-5.3-flash。⛔ 这只是【默认起步档】——只有 algorithm / perf 两类从 T2 的 deepseek-v4-flash 起步（并发两类 09-10 起已回到 T1），见 entryTier。"
   },
   "freePool": {
+    "runtimeCandidates": [
+      {"agent": "codebuddy", "provider": "codebuddy-code", "admission": "exact-output-and-zero-credit"},
+      {"agent": "qoder-cn", "provider": "qoderclicn", "admission": "live-zero-rate-then-exact-output-and-zero-credit"}
+    ],
     "_note": "🔴 2026-11-19 用户情报（m11140，/model 面板）：cb 免费仅剩 hy4flash-free；hy3 已不在清单（此前探活成功=服务端对旧 id 的静默别名路由，⛔ 不可信）；qcn 无免费档（qfmodel 0.10x）⇒ qfmodel 移出免费池。现役免费池 = codebuddy-code/hy4flash-free （JoyAI 已于 2026-12-10 移出免费池，仅显式可派）",
     "⚠️ recheckRule": "🔴 免费档维持条件（2026-11-19 起双判据）：①成本=0 —— hy4flash-free 每次派发读 rawUsage.credit=0；②id 仍存在 —— 探活「成功且 credit=0」不能证明 id 在清单里：cb 对旧 id 静默别名路由（hy3 实锤，2026-11-19 用户面板），必须对照权威 /model 清单（或用户面板读数）确认。",
     "entries": [

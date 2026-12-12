@@ -1,0 +1,137 @@
+"""Pass through Qoder ACP. Surface long waits, provider errors and empty replies."""
+import json
+import os
+import selectors
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from dispatch_control import recovery
+
+
+def notice(session, text):
+    return {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}
+
+
+class PendingPrompts:
+    def __init__(self, provider="qoder-cn", recover=None):
+        self.requests = {}
+        self.provider = provider
+        self.recover = recover
+
+    def client(self, msg, now):
+        method = msg.get("method")
+        session = (msg.get("params") or {}).get("sessionId")
+        if method == "session/prompt" and session and "id" in msg:
+            self.requests[msg["id"]] = {"session": session, "start": now, "text": False, "reported": False}
+        elif method == "session/cancel":
+            for item in self.requests.values():
+                if item["session"] == session:
+                    item["reported"] = True
+
+    def tick(self, now):
+        output = []
+        for item in self.requests.values():
+            if self.provider == "qoder-cn" and not item["text"] and not item["reported"] and now - item["start"] >= 30:
+                item["reported"] = True
+                output.append(notice(item["session"], "Qoder 已等待 30 秒，尚未返回正文。请求仍在进行，可以取消。\n"))
+        return output
+
+    def server(self, msg):
+        if msg.get("method") == "session/update":
+            params = msg.get("params") or {}
+            update = params.get("update") or {}
+            if update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("text"):
+                for item in self.requests.values():
+                    if item["session"] == params.get("sessionId"):
+                        item["text"] = True
+        if "method" in msg or "id" not in msg:
+            return [msg]
+        item = self.requests.pop(msg["id"], None)
+        if item is None:
+            return [msg]
+        if "error" in msg:
+            error = json.dumps(msg["error"]).lower()
+            if self.provider == "qoder-cn" and ("resource_limit" in error or "isqueued" in error):
+                return [notice(item["session"], "Qoder 服务报告资源排队。请按服务端等待时间处理。"), msg]
+            if self.recover and recovery(error) == "account-quota":
+                action = self.recover(error)
+                return [notice(item["session"], "登记账号额度已耗尽。rsw 处理结果为 " + action + "。本次任务没有自动重发。"), msg]
+            return [msg]
+        if self.provider == "qoder-cn" and not item["text"] and (msg.get("result") or {}).get("stopReason") == "end_turn":
+            message = "Qoder 回合返回空正文，未确认交付。请检查服务端状态或模型。"
+            return [notice(item["session"], message),
+                    {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": message}}]
+        return [msg]
+
+
+def emit(msg):
+    sys.stdout.buffer.write(json.dumps(msg, ensure_ascii=False).encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def main(argv):
+    if len(argv) < 3 or argv[0] not in ("codebuddy", "qoder-cn") or argv[1] != "--":
+        raise SystemExit("usage: qoder_acp.py {qoder-cn,codebuddy} -- <original command> [args...]")
+    provider, cmd = argv[0], argv[2:]
+    helper = str(Path(__file__).with_name("dispatch_accounts.py"))
+    def accounts(args, diagnostic=""):
+        try:
+            probe = subprocess.run([sys.executable, helper, "--agent", provider, *args],
+                                   input=diagnostic, text=True, capture_output=True, timeout=25)
+            return json.loads(probe.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return {}
+    account = accounts(["--status"])
+    def handle_limit(message):
+        if not account.get("effective"):
+            return "no-active-account"
+        return accounts(["--apply", "--stamp", account["stamp"]], message).get("action", "unavailable")
+    state = PendingPrompts(provider, handle_limit)
+    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with selectors.DefaultSelector() as sel:
+        sel.register(sys.stdin.buffer, selectors.EVENT_READ, "client")
+        sel.register(child.stdout, selectors.EVENT_READ, "server")
+        buffers = {"client": bytearray(), "server": bytearray()}
+        try:
+            while True:
+                for key, _ in sel.select(timeout=1):
+                    side = key.data
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        if side == "server":
+                            return child.wait()
+                        sel.unregister(key.fileobj)
+                        child.stdin.close()
+                        continue
+                    buf = buffers[side]
+                    buf.extend(chunk)
+                    while b"\n" in buf:
+                        line, _, rest = buf.partition(b"\n")
+                        buf[:] = rest
+                        if not line.strip():
+                            continue
+                        msg = json.loads(line)
+                        if side == "client":
+                            state.client(msg, time.monotonic())
+                            child.stdin.write(line + b"\n")
+                            child.stdin.flush()
+                        else:
+                            for event in state.server(msg):
+                                emit(event)
+                for event in state.tick(time.monotonic()):
+                    emit(event)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

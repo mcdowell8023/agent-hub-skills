@@ -239,7 +239,7 @@ CODEX_EXHAUSTED_RX_DEFAULT='out of credits|usage limit|HTTP 401|HTTP 429'
 
 probe_codex() {  # $1=model（省略 / 为 "codex" ⇒ 用 ~/.codex/config.toml 的 model）；判 rc + assistant 段正文
   local rx
-  rx=$(sed -n "s/^CODEX_EXHAUSTED_RX[[:space:]]*=[[:space:]]*r'\([^']*\)'.*/\1/p" "$S/SKILL.md" 2>/dev/null | head -1)
+  rx=$(sed -n "s/^CODEX_EXHAUSTED_RX[[:space:]]*=[[:space:]]*r'\([^']*\)'.*/\1/p" "$S/ROUTING-REFERENCE.md" 2>/dev/null | head -1)
   rx="${rx:-$CODEX_EXHAUSTED_RX_DEFAULT}"
   # ⚠️ 带超时并杀进程组（范式抄 probe_qcn；MEMORY：只杀子进程=没超时）。⛔ < /dev/null 只是堵住了 stdin 一种挂法
   python3 - "$1" "$PROBE_DIR" "${RIFT_PROBE_CODEX_TIMEOUT:-120}" "$rx" <<'PY'

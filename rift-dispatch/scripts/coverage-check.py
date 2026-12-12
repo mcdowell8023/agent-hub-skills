@@ -13,7 +13,7 @@
 import re, sys, pathlib, io, contextlib
 
 B = pathlib.Path(__file__).resolve().parent.parent
-BODY = re.search(r"## 2\. 决策流程.*?```python\n(.*?)\n```", (B/'SKILL.md').read_text(), re.S).group(1)
+BODY = re.search(r"## 2\. 决策流程.*?```python\n(.*?)\n```", (B/'ROUTING-REFERENCE.md').read_text(), re.S).group(1)
 L = BODY.splitlines()
 
 # 🔴 用 code object 的 co_lines() 取【真正能产生 line 事件的行】，⛔ 不用启发式猜续行。
