@@ -23,7 +23,9 @@ if __name__ == "__main__" and sys.argv[1:2] == ["catalog-check"]:
 from dispatch_catalog import CATALOG
 from dispatch_probes import answer, qoder_models, paseo_models, ProbeFailure
 
-RATE = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
+RATE = re.compile(
+    r"(?<![\w.+-])(?:(\d+(?:\.\d+)?)\s*[x×]|[x×]\s*(\d+(?:\.\d+)?))\s*credits?\b", re.I
+)
 
 
 def options(relation, task, thinking):
@@ -55,7 +57,7 @@ def free_models(rows):
     for row in rows:
         if not isinstance(row, dict) or not row.get("modelId") or not row.get("name"):
             continue
-        rates = RATE.findall(row.get("description") or "")
+        rates = [suffix or prefix for suffix, prefix in RATE.findall(row.get("description") or "")]
         if len(rates) == 1 and zero(rates[0]):
             result.append(row)
     return result

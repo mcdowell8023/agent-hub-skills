@@ -12,6 +12,17 @@ from dispatch_probes import decode_answer, ProbeFailure
 
 
 class DispatchTests(unittest.TestCase):
+    def test_catalog_rate_formats_seen_on_real_paseo_hosts(self):
+        for description, valid in (
+            ("x0.00 credits", True), ("GLM · 0.00x Credit", True),
+            ("x0.03 credits", False), ("GLM · 0.10x Credit", False),
+            ("old x0.00 credits; now 0.1x Credit", False),
+            ("x1.00 credits", False), ("x0.00000000001 credits", False),
+        ):
+            with self.subTest(description=description):
+                row = {"modelId":"fixture","name":"Fixture","description":description}
+                self.assertEqual(bool(ctl.free_models([row])),valid)
+
     def test_roles(self):
         self.assertTrue(ctl.options("child","read",None)["notifyOnFinish"])
         self.assertFalse(ctl.options("report","development",None)["notifyOnFinish"])

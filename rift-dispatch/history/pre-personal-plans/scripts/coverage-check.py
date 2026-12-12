@@ -16,17 +16,19 @@ B = pathlib.Path(__file__).resolve().parent.parent
 BODY = re.search(r"## 2\. 决策流程.*?```python\n(.*?)\n```", (B/'ROUTING-REFERENCE.md').read_text(), re.S).group(1)
 L = BODY.splitlines()
 
-# 🔴 用 code object 的 co_lines() 取【真正能产生 line 事件的行】，⛔ 不用启发式猜续行。
+# Inspect the interpreter's line table, including on the Mac's Python 3.9.
 #    第一版用「上一行以逗号结尾」判续行，被**行尾注释**骗过（`('a','b'),   # 注释`）⇒ 5 行误报。
+import dis
 import textwrap
+from types import CodeType
 def emittable_lines(body: str) -> set:
     co = compile("def _f():\n" + textwrap.indent(body, '    '), '<SKILL.md §2>', 'exec')
     out, stack = set(), [co]
     while stack:
         c = stack.pop()
-        for _, _, ln in c.co_lines():
+        for _, ln in dis.findlinestarts(c):
             if ln is not None: out.add(ln - 1)      # 外层包了一层 def ⇒ 偏移 1
-        stack += [k for k in c.co_consts if hasattr(k, 'co_lines')]
+        stack += [k for k in c.co_consts if isinstance(k, CodeType)]
     return out
 
 # 🔴 豁免标记 `# pragma: unreachable-by-config` —— ⛔ 不是「懒得写用例」的后门：
