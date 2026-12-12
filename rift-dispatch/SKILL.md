@@ -13,7 +13,7 @@ argument-hint: "[--model <name>] [--thinking <level>] [--hub] [--worktree <path>
 
 1. 用 `python3 scripts/local-policy.py --cwd "$PWD"` 核对允许的 provider。需要免费候选时用下方实测入口。两条都不可用时才使用工作区允许的 fallback；显式要求免费的任务返回未命中。
 2. 用 `python3 scripts/dispatch_control.py plan --relation child --task development` 生成调用参数。查数、核状态、固定命令选 `read`；常规验收选 `verification`，开发选 `development`，高风险疑难判断选 `complex`。显式档位传 `--thinking`。将返回的思考档用于支持该档的 provider；特定免费模型的可用档以实际能力为准。
-3. 同工作区用 agent-scoped `create_agent`，传 `background:false`、provider/model、任务和第 2 步的 settings/notifyOnFinish。已有同属子任务可续派。平级协同传 `--relation peer`，子向父回报传 `--relation report`；在 `send_agent_prompt` **显式传返回的 notifyOnFinish**。同一完成事件只走一个回报渠道，回执本身无需再回执。同一任务由一个主会话收口。
+3. 同工作区用 agent-scoped `create_agent`，传 `background:false`、provider/model、任务和第 2 步的 settings/notifyOnFinish。续派现有会话时用 `python3 scripts/dispatch_control.py existing --target <完整 UUID>` 生成 send_agent_prompt 参数，再附上业务 prompt。程序从本机存储核对真实父会话，平级、反向、重复订阅或无法核实归属时返回 false。跨主机加 `--remote`；即使工作区相同也不推断对方是子会话。平级协同传 `--relation peer`，子向父回报传 `--relation report`；在 `send_agent_prompt` **显式传返回的 notifyOnFinish**。同一完成事件只走一个回报渠道，回执本身无需再回执。同一任务由一个主会话收口。
 4. 入队只确认投递。收口核对所属子会话、真实运行版本、交付物与验收证据。前后台归属保持可见。
 
 ## 免费候选与账号恢复

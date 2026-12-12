@@ -19,6 +19,22 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(ctl.options("child","development",None)["settings"]["thinkingOptionId"],"medium")
         self.assertEqual(ctl.options("child","read","high")["settings"]["thinkingOptionId"],"high")
 
+    def test_existing_agent_notification_uses_real_parent_and_subscriptions(self):
+        a="11111111-1111-4111-8111-111111111111"
+        b="22222222-2222-4222-8222-222222222222"
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            folder=root/"agents"/"workspace"
+            folder.mkdir(parents=True)
+            agent=folder/(b+".json")
+            agent.write_text(json.dumps({"id":b,"labels":{}}))
+            self.assertFalse(ctl.follow_existing(root,a,b,False))
+            agent.write_text(json.dumps({"id":b,"labels":{"paseo.parent-agent-id":a}}))
+            self.assertTrue(ctl.follow_existing(root,a,b,False))
+            self.assertFalse(ctl.follow_existing(root,a,b,True))
+            (root/"finish-subscriptions.json").write_text(json.dumps([{"childAgentId":a,"callerAgentId":b}]))
+            self.assertFalse(ctl.follow_existing(root,a,b,False))
+
     def test_free_catalog_requires_current_explicit_zero(self):
         def row(mid, desc):
             return {"modelId":mid,"name":mid,"description":desc}

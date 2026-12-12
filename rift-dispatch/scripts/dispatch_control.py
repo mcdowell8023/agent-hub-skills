@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 import sys
+from uuid import UUID
 import time
 import tempfile
 from datetime import datetime
@@ -23,6 +24,25 @@ RATE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
 def options(relation, task, thinking):
     settings = {"thinkingOptionId": thinking or EFFORT[task]}
     return {"notifyOnFinish": relation == "child", "settings": settings}
+
+
+def follow_existing(root, caller, target, remote):
+    if remote or not caller or caller == target:
+        return False
+    try:
+        if str(UUID(target)) != target or str(UUID(caller)) != caller:
+            return False
+        files = list((root/"agents").glob("*/" + target + ".json"))
+        if len(files) != 1:
+            return False
+        obj = json.loads(files[0].read_bytes())
+        if obj.get("id") != target or obj.get("labels", {}).get("paseo.parent-agent-id") != caller:
+            return False
+        active = root/"finish-subscriptions.json"
+        watches = json.loads(active.read_bytes()) if active.exists() else []
+        return not any({row.get("callerAgentId"),row.get("childAgentId")} == {caller,target} for row in watches)
+    except (ValueError, OSError, TypeError, AttributeError):
+        return False
 
 
 def free_models(rows):
@@ -156,11 +176,17 @@ def main():
     free.add_argument("--provider", choices=("codebuddy", "qoder-cn"))
     free.add_argument("--model")
     sub.add_parser("classify-error", help="Read a provider diagnostic from stdin")
+    existing = sub.add_parser("existing", help="Prepare completion subscriptions for a follow-up")
+    existing.add_argument("--target", required=True)
+    existing.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if args.action == "plan":
         result = options(args.relation, args.task, args.thinking)
     elif args.action == "classify-error":
         result = {"action": recovery(sys.stdin.read(65536))}
+    elif args.action == "existing":
+        root = Path(os.environ.get("PASEO_HOME", str(Path.home()/".paseo")))
+        result = {"agentId":args.target,"notifyOnFinish":follow_existing(root,os.getenv("PASEO_AGENT_ID"),args.target,args.remote)}
     else:
         catalog = Path(__file__).resolve().parents[1] / "model-catalog.json"
         candidates = json.loads(catalog.read_text())["freePool"]["runtimeCandidates"]
