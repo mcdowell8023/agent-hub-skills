@@ -28,4 +28,4 @@ python3 ~/.agents/skills/rift-dispatch/scripts/dispatch_control.py route --cwd "
 
 ## 探活、排队与回执
 
-`free-pool` 是无业务数据的诊断，正式派单使用 `route`。实时目录、合成正文与实际计费共同决定免费资格。等待中先看供应商队列和恢复时间，已有账号恢复流程按错误类型处理，业务请求不自动重放。代码与测试里的成本示例只用于离线复现。所有当前模型、顺序和替换步骤见 [操作及维护](model-routing.md)；历史资料位于 [归档索引](history/pre-personal-plans/README.md)。
+`free-pool` 是无业务数据的诊断，正式派单使用 `route`。实时目录、合成正文与实际计费共同决定免费资格。需比较 OpenRouter 与 OpenCode 自带模型时查[免费池的任务对照与 Hub 实测](model-routing.md#免费池)。等待中先看供应商队列和恢复时间，已有账号恢复流程按错误类型处理，业务请求不自动重放。代码与测试里的成本示例只用于离线复现。所有当前模型、顺序和替换步骤见 [操作及维护](model-routing.md)；历史资料位于 [归档索引](history/pre-personal-plans/README.md)。

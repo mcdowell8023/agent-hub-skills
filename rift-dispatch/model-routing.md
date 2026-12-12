@@ -21,6 +21,42 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 提交、推送特性分支并更新维护 manifest 的 pin，再用仓库的 `scripts/sync-workflow-skills.py --execute` 在两端执行标准维护。更换已登记模型通常只产生一项业务配置变更，发布 pin 与验收记录用于版本追溯。CodeBuddy、Qoder 等 provider 本体、账号与权限由各宿主维护，新增真实服务端能力后需要在宿主完成对应安装或登录。
 
+## 免费池
+
+自动派单运行 `route`，只读检查运行 `catalog-check --list`。以机器目录 `freePool` 的顺序和当次回执为准。下面是 **2026-12-13 的 Hub 候选与任务对照**，供选型和以后维护使用。当前接入自动探活的通道是 CodeBuddy 与 Qoder；OpenCode 自带通道和 OpenRouter 仍属手动候选。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
+
+### OpenRouter 候选
+
+表中为供应商固定 ID。在已配置的 OpenCode 精选提供商中，完整名称使用 `openrouter-verified/` 加该 ID。Hub 测试要求模型实际调用 `read` 并逐字返回随机文件内容。同一型号的 OpenRouter 直连请求另行核对 `usage.cost=0`。各耗时为单次 OpenCode 用例。以 Hub 网络评估；Mac 从本机派单时另核可用性。
+
+| OpenRouter ID | 日常模型参照与适合任务 | Hub 工具验证及选单状态 |
+|---|---|---|
+| `nvidia/nemotron-3.5-lightning:free` | 参照 HY4 Flash 派轻量工作，如读日志、提取错误、按模板归档 | 38.5 秒通过，已在精选选单 |
+| `recursive/flint-v1.1:free` | 可试 Step 3.7 Flash 或 GLM-5.3-Flash 常接的小修、补边界测试、追局部调用链 | 17.4 秒通过，候选。省略 `tool_choice` 时成功，曾在显式要求调用工具时返回 404 |
+| `nvidia/nemotron-3.5-super-vl:free` | 参照 DeepSeek Flash 或 GLM-5.3-Flash 的常规开发，有测试可验的跨文件修复。模型支持读图，本地图片输入待实测 | 5.6 秒通过，已在精选选单 |
+| `nvidia/nemotron-3-ultra-550b-a55b:free` | 可分担 DeepSeek Flash 的纯文本方案比较、依赖梳理与边界分析 | 5.1 秒通过，候选。与 Super VL 按任务选用 |
+
+Nano Omni 的 API 工具调用成功，OpenCode 读文件 50 秒未完成，暂缓派单。任务参照描述的是适合交给模型的工作。NVIDIA 公布的 SWE-bench Pro 成绩为 Super VL 51.78、Ultra 49.66、DeepSeek V4 Flash 0731 版 56.91、GLM-5.3-Flash 59.70。CodeBuddy 当前的 V4.1 Flash 与该评测的 0731 版本应分别看待。HY4、Step 和 MiniMax 的类比均未在本轮做同题对测。[NVIDIA 评测表](https://github.com/NVIDIA-NeMo/Nemotron/blob/main/docs/nemotron/super35/evaluate.md)
+
+### OpenCode 自带通道
+
+以 `opencode models --standalone` 和 `paseo provider models opencode --json` 中 **以 `opencode/` 开头的 ID** 为准。Hub 两个入口本次各列出以下 11 项。表中省略共同前缀，建议先从熟悉的同名模型选起，再按任务选专用候选。
+
+| OpenCode 自带 ID | 常用模型参照 | 优先尝试的任务 |
+|---|---|---|
+| `hy4-flash-free` | CodeBuddy HY4 Flash，同名另一个入口 | 日志初筛、结构化提取、固定步骤 |
+| `deepseek-v4.1-flash-free` | CodeBuddy DeepSeek V4.1 Flash，同名另一个入口 | 常规开发、回归诊断、有测试的多文件修改 |
+| `flint-v1.1-free` | 对照 Step 3.7 Flash、GLM-5.3-Flash 的局部编码任务 | 修复已复现的问题、补单测 |
+| `nemotron-3.5-super-vl-free` | 同名 OpenRouter Super VL，对照 DeepSeek Flash 的开发任务 | 跨文件定位；准备好图片入口后可试截图排障 |
+| `nemotron-3.5-lightning-free` | 同名 OpenRouter Lightning，对照 HY4 Flash | 轻量只读、分类、摘要 |
+| `mimo-v2.6-flash-free`、`muse-ember-1.1-free` | 可试 MiniMax M3.1‑Flash、Step 3.7 Flash 的小任务 | 独立小改动、整理文档或生成测试草稿 |
+| `subq-savant-1.4-free` | 可分担平常交给 Step 5 的长材料梳理环节 | 跨文档找证据、读长会话、列出相关路径 |
+| `big-pickle`、`iceman-free`、`tidepool-alpha-free` | 官方以匿名限免模型提供，具体底模未公开 | 用公开样例做对照试验，暂缓作为固定兜底 |
+
+Hub 当天另以免登录、无其他 provider 的隔离 OpenCode 会话抽测三个自带入口。DeepSeek 和 HY4 返回免费用量已达上限，Flint 返回模型不可用。其余八项仅核到目录。遇到这些结果时跳过本次候选，按原决策树继续。OpenRouter 的零费用回执只属于对应 OpenRouter 请求。OpenCode 的限免期、限流和数据留存按型号分别核对；NVIDIA 免费试用端点要求避免提交机密或个人资料。[OpenCode 型号、价格与隐私条款](https://opencode.ai/docs/console/models/) · [SubQ 官方介绍](https://subq.ai/introducing-subq-savant) · [NVIDIA 免费端点条款](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)
+
+后续若要接入自动派发，按上文“最小修改”注册相应 provider、零费用核验与工具探活后，再维护 `freePool` 稳定键。目录或实测有变化时更新本节对应行，价格和顺序由机器目录及现场回执决定。
+
 ## 公司目录与个人目录
 
 两种目录都先检查适配的免费候选。目录中的模型名和探活成功各自只证明一部分，免费资格还要有实际的零计费回执。只免费指令在候选耗尽后停止。个人目录的订阅顺序见目录；订阅计划与现金 API 分开。WB 正常兜底从任务取 Codex 型号。固定命令走脚本。给某个订阅或型号的许可只约束免费池之后的候选。
