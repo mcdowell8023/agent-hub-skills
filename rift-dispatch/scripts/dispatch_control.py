@@ -1,14 +1,20 @@
 """Shared dispatch decisions for visible Paseo agents and free-pool admission."""
 import argparse
+import fcntl
+import hashlib
 import json
+import os
 import re
 import secrets
 import subprocess
 import sys
+import time
+import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from billing import classify
-from dispatch_probes import answer, qoder_models
+from dispatch_probes import answer, qoder_models, ProbeFailure
 
 EFFORT = {"read": "low", "verification": "medium", "development": "medium", "complex": "high"}
 RATE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[x×]\s*credits?\b", re.I)
@@ -82,6 +88,63 @@ def pool(provider, requested=None):
     return {"eligible": ok, "model": model_id, "reason": "verified-zero" if ok else "answer-or-billing-unverified"}
 
 
+def account_action(agent, args, diagnostic=""):
+    helper = Path(__file__).with_name("dispatch_accounts.py")
+    try:
+        proc = subprocess.run([sys.executable, str(helper), "--agent", agent, *args],
+                              input=diagnostic, capture_output=True, text=True, timeout=25)
+        return json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def cached_check(root, agent, model, stamp, check, now=None):
+    if not stamp:
+        return check()
+    key = hashlib.sha256(json.dumps([agent, model, stamp]).encode()).hexdigest()
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = root / (key + ".json")
+    with (root / (key + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        clock = time.time() if now is None else now
+        try:
+            entry = json.loads(path.read_text())
+            if entry["created"] <= clock < entry["until"]:
+                return dict(entry["result"], cached=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        result = check()
+        until = clock + (300 if result.get("eligible") else 60)
+        if result.get("provider_reset"):
+            try:
+                value = result["provider_reset"]
+                date, offset = value.split(" UTC")
+                timezone = ("+" if int(offset) >= 0 else "-") + f"{abs(int(offset)):02d}:00"
+                until = max(until, min(datetime.fromisoformat(date + timezone).timestamp(), clock + 7*86400))
+            except (ValueError, TypeError):
+                pass
+        with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
+            json.dump({"created":clock,"until":until,"result":result},out)
+        os.replace(out.name,path)
+        return result
+
+
+def check_candidate(agent, model, account):
+    try:
+        return pool(agent, model)
+    except ProbeFailure as exc:
+        attempt = {"eligible":False, "reason":recovery(exc.diagnostic)}
+        if attempt["reason"] == "account-quota" and account.get("effective"):
+            effect = account_action(agent, ["--apply", "--stamp", account["stamp"]], exc.diagnostic)
+            attempt["account_action"] = effect.get("action", "unavailable")
+        reset = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC[+-]\d{1,2})", exc.diagnostic)
+        if reset:
+            attempt["provider_reset"] = reset[1]
+        return attempt
+    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        return {"eligible":False, "reason":type(exc).__name__}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -107,10 +170,11 @@ def main():
             agent = candidate["agent"]
             if args.provider and agent != args.provider:
                 continue
-            try:
-                attempt = pool(agent, args.model)
-            except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
-                attempt = {"eligible": False, "reason": type(exc).__name__}
+            account = account_action(agent, ["--status"])
+            root = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"rift-dispatch"/"probes"
+            tag = account.get("stamp") if account.get("effective") else None
+            attempt = cached_check(root, agent, args.model, tag,
+                                   lambda: check_candidate(agent, args.model, account))
             checks[agent] = attempt
             if attempt["eligible"] or args.provider:
                 result = dict(attempt, provider=candidate["provider"])

@@ -6,8 +6,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from datetime import datetime
 
-from dispatch_control import recovery
+from dispatch_control import recovery, account_action
 
 
 def notice(session, text):
@@ -15,17 +16,46 @@ def notice(session, text):
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}
 
 
+def queued_since(root, pids, start):
+    for pid in pids:
+        for log in root.glob("*-p" + str(pid) + "/qodercli.log"):
+            try:
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 65536))
+                    for line in stream:
+                        if b"operation=inference.queue.getStatus" in line:
+                            ts = datetime.fromisoformat(line.partition(b" ")[0].decode())
+                            if ts.timestamp() >= start:
+                                return True
+            except (OSError, ValueError):
+                continue
+    return False
+
+
+def process_family(parent):
+    family = {parent}
+    try:
+        listing = subprocess.check_output(["ps", "-Ao", "pid=,ppid="], text=True, timeout=2)
+        rows = [tuple(map(int, row.split())) for row in listing.splitlines() if row.strip()]
+        for _ in range(5):
+            family.update(pid for pid, ppid in rows if ppid in family)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return family
+
+
 class PendingPrompts:
-    def __init__(self, provider="qoder-cn", recover=None):
+    def __init__(self, provider="qoder-cn", recover=None, queued=None):
         self.requests = {}
         self.provider = provider
         self.recover = recover
+        self.queued = queued
 
     def client(self, msg, now):
         method = msg.get("method")
         session = (msg.get("params") or {}).get("sessionId")
         if method == "session/prompt" and session and "id" in msg:
-            self.requests[msg["id"]] = {"session": session, "start": now, "text": False, "reported": False}
+            self.requests[msg["id"]] = {"session": session, "start": now, "wall": time.time(), "text": False, "reported": False}
         elif method == "session/cancel":
             for item in self.requests.values():
                 if item["session"] == session:
@@ -36,7 +66,10 @@ class PendingPrompts:
         for item in self.requests.values():
             if self.provider == "qoder-cn" and not item["text"] and not item["reported"] and now - item["start"] >= 30:
                 item["reported"] = True
-                output.append(notice(item["session"], "Qoder 已等待 30 秒，尚未返回正文。请求仍在进行，可以取消。\n"))
+                waiting = "Qoder 已等待 30 秒，尚未返回正文。"
+                if len(self.requests) == 1 and self.queued and self.queued(item["wall"]):
+                    waiting = "Qoder 服务端正在排队，尚未开始返回模型正文。"
+                output.append(notice(item["session"], waiting + "请求仍在进行，可以取消。\n"))
         return output
 
     def server(self, msg):
@@ -76,21 +109,14 @@ def main(argv):
     if len(argv) < 3 or argv[0] not in ("codebuddy", "qoder-cn") or argv[1] != "--":
         raise SystemExit("usage: qoder_acp.py {qoder-cn,codebuddy} -- <original command> [args...]")
     provider, cmd = argv[0], argv[2:]
-    helper = str(Path(__file__).with_name("dispatch_accounts.py"))
-    def accounts(args, diagnostic=""):
-        try:
-            probe = subprocess.run([sys.executable, helper, "--agent", provider, *args],
-                                   input=diagnostic, text=True, capture_output=True, timeout=25)
-            return json.loads(probe.stdout)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            return {}
-    account = accounts(["--status"])
+    account = account_action(provider, ["--status"])
     def handle_limit(message):
         if not account.get("effective"):
             return "no-active-account"
-        return accounts(["--apply", "--stamp", account["stamp"]], message).get("action", "unavailable")
-    state = PendingPrompts(provider, handle_limit)
+        return account_action(provider, ["--apply", "--stamp", account["stamp"]], message).get("action", "unavailable")
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    log_root = Path.home() / ".qoder-cn/logs/runs"
+    state = PendingPrompts(provider, handle_limit, lambda start: queued_since(log_root, process_family(child.pid), start))
     with selectors.DefaultSelector() as sel:
         sel.register(sys.stdin.buffer, selectors.EVENT_READ, "client")
         sel.register(child.stdout, selectors.EVENT_READ, "server")

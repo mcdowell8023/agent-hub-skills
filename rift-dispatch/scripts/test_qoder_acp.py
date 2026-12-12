@@ -1,7 +1,21 @@
 import unittest
 from qoder_acp import PendingPrompts
+from qoder_acp import queued_since
+from pathlib import Path
+import tempfile
+import time
 
 class PromptTests(unittest.TestCase):
+    def test_queue_signal_belongs_to_our_process_and_current_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for pid in (11,111):
+                d=root/("run-p"+str(pid));d.mkdir()
+                (d/"qodercli.log").write_text("2026-12-12T01:02:03+00:00 INFO operation=inference.queue.getStatus\n")
+            self.assertTrue(queued_since(root,{11},0))
+            self.assertFalse(queued_since(root,{1},0))
+            self.assertFalse(queued_since(root,{11},time.time()+99999999))
+
     def test_reports_empty_success_while_preserving_actual_text(self):
         state = PendingPrompts()
         p = {"id": 1, "method": "session/prompt", "params": {"sessionId": "s"}}

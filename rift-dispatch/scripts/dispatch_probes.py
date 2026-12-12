@@ -10,9 +10,9 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def process(argv, cwd):
+def process(argv, cwd, stderr=subprocess.DEVNULL):
     proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
+                            stderr=stderr, start_new_session=True, bufsize=0)
     try:
         yield proc
     finally:
@@ -67,6 +67,22 @@ def qoder_models():
         return rows
 
 
+class ProbeFailure(ValueError):
+    def __init__(self, diagnostic):
+        super().__init__("provider probe failed")
+        self.diagnostic = diagnostic
+
+
+def decode_answer(rc, stdout, stderr):
+    if rc or not stdout.strip():
+        raise ProbeFailure((stderr or stdout)[:16384].decode(errors="replace"))
+    try:
+        result = json.loads(stdout)
+    except ValueError:
+        raise ProbeFailure((stderr or stdout)[:16384].decode(errors="replace")) from None
+    return result
+
+
 def answer(provider, model, nonce):
     if provider == "qoder-cn":
         argv = ["qoderclicn", "-p", "--no-session-persistence", "--max-model-request-retries", "0",
@@ -74,8 +90,6 @@ def answer(provider, model, nonce):
     else:
         argv = ["codebuddy", "-p", "--model", model, "--tools", "", "--output-format", "json"]
     argv.extend(["--", "Reply with exactly " + nonce])
-    with tempfile.TemporaryDirectory(prefix="rift-answer-") as cwd, process(argv, cwd) as proc:
-        raw, _ = proc.communicate(timeout=45)
-        if proc.returncode:
-            raise ValueError("Provider probe exited with a failure")
-        return json.loads(raw)
+    with tempfile.TemporaryDirectory(prefix="rift-answer-") as cwd, process(argv, cwd, subprocess.PIPE) as proc:
+        raw, error = proc.communicate(timeout=45)
+        return decode_answer(proc.returncode, raw, error)

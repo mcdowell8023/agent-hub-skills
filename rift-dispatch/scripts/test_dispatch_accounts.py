@@ -29,4 +29,10 @@ class AccountTests(unittest.TestCase):
             return {"agents":[status("a")]} if args[0]=="status" else {}
         self.assertEqual(handle("codebuddy","HTTP 429 account quota exhausted",True,fake,stamp("codebuddy","a"))["action"],"pending")
 
+    def test_old_receipt_cannot_change_the_new_account(self):
+        def fake(*args):
+            self.assertEqual(args[0],"status")
+            return {"agents":[status("b")]}
+        self.assertEqual(handle("codebuddy","HTTP 429 account quota exhausted",True,fake,stamp("codebuddy","a"))["action"],"stale-account")
+
 if __name__=="__main__":unittest.main()

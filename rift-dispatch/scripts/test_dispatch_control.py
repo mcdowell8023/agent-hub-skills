@@ -2,10 +2,12 @@ import json
 import subprocess
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import dispatch_control as ctl
+from dispatch_probes import decode_answer, ProbeFailure
 
 
 class DispatchTests(unittest.TestCase):
@@ -53,5 +55,23 @@ class DispatchTests(unittest.TestCase):
         data=[{"type":"assistant","providerData":{"rawUsage":{"credit":0}}},
               {"type":"result","subtype":"success","result":"RIFT_OK","total_cost_usd":0}]
         self.assertTrue(ctl.probe_result(data,"codebuddy","RIFT_OK"))
+
+    def test_free_receipts_cache_by_account_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls=[]
+            def check():
+                calls.append(1)
+                return {"eligible":True,"model":"m"}
+            for tag in ("first","first","second"):
+                self.assertTrue(ctl.cached_check(Path(tmp),"codebuddy",None,tag,check,100)["eligible"])
+            self.assertEqual(len(calls),2)
+            ctl.cached_check(Path(tmp),"codebuddy",None,"first",check,900)
+            self.assertEqual(len(calls),3)
+
+    def test_cli_limit_returned_only_on_stderr_with_success_exit(self):
+        with self.assertRaises(ProbeFailure) as ctx:
+            decode_answer(0,b"", "429 您的使用量已超出频率限制，将在 2026-12-13 00:13:05 UTC+8 重置".encode())
+        self.assertEqual(ctl.recovery(ctx.exception.diagnostic),"backoff")
+
 
 if __name__=="__main__":unittest.main()
