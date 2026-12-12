@@ -1,8 +1,10 @@
 # rift-unattended
 
-在原 Paseo 会话里继续推进无人值守任务：台账、Codex/Pi goal、30 分钟 heartbeat、可见实施与独立验收子会话、停滞巡查。
+在原 Paseo 会话里继续推进无人值守任务：台账、Codex/Pi goal、30 分钟 heartbeat、按宿主分派的开发和独立验收子会话、停滞巡查。
 
 > 这是**用户说明**。执行细节在 [SKILL.md](SKILL.md)；下面的 shell 命令是执行席内部用的，普通用户不需要自己敲。
+
+开发按宿主分派。Codex 和 Claude Code 的同族开发使用原生 subagent；审查单独开 Paseo 会话。
 
 ## 用户怎么触发
 
