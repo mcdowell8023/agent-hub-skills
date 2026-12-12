@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-12-personal-plans",
+  "version": "2026-12-12-native-workflow",
   "freePool": {
     "runtimeCandidates": [
       {
@@ -19,7 +19,7 @@
       "hy4flash-free",
       "hy4flash",
       "glm-5.3-flash",
-      "deepseek-v4-flash"
+      "deepseek-v4.1-flash"
     ],
     "qoderclicn": [
       "gfmodel",
@@ -35,7 +35,8 @@
     "algorithm": "gpt-6.2-sol",
     "development": "gpt-6.2-sol",
     "complex": "gpt-6.2-sol",
-    "mixed": "gpt-6.2-sol"
+    "mixed": "gpt-6.2-sol",
+    "review": "gpt-6.2-sol"
   },
   "personalEntry": {
     "routine": 1,
@@ -43,25 +44,31 @@
     "verification": 2,
     "fix": 2,
     "algorithm": 2,
-    "development": 3,
-    "mixed": 3,
-    "complex": 4
+    "development": 1,
+    "mixed": 1,
+    "complex": 3,
+    "review": 4
   },
   "personalTiers": {
     "1": [
+      "minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking",
+      "pi/stepfun/step-3.7-flash",
       "codebuddy-code/hy4flash"
     ],
     "2": [
       "codebuddy-code/glm-5.3-flash",
-      "codebuddy-code/deepseek-v4-flash",
-      "pi/stepfun/step-3.7-flash"
+      "codebuddy-code/deepseek-v4.1-flash"
     ],
     "3": [
-      "minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking",
-      "pi/stepfun/step-router-v1"
-    ],
-    "4": [
       "pi/stepfun/step-5"
     ]
+  },
+  "personalPreferred": {
+    "read": "pi/stepfun/step-3.7-flash",
+    "mixed": "pi/stepfun/step-3.7-flash",
+    "algorithm": "codebuddy-code/deepseek-v4.1-flash"
+  },
+  "personalOptional": {
+    "pi/stepfun/step-router-v1": 1
   }
 }

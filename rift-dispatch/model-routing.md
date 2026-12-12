@@ -8,19 +8,16 @@
 
 ## 个人已购套餐
 
-| 档位 | 模型与入口 | 建议交付 |
-|---|---|---|
-| 一 | CodeBuddy Hy4 Flash | 提取、归类、已有样例可对照的单文件修改、常规测试补齐。只读任务选 read，需要编辑选 routine。 |
-| 二 | CodeBuddy GLM-5.3-Flash、DeepSeek V4 Flash、Pi 的 Step 3.7 Flash | GLM 用于局部修复及验收材料；DeepSeek 优先用于算法、边界分析；Step 3.7 可做工具调用与测试迭代。按宿主实际目录取同档候选。 |
-| 三 | MiniMax Code 的 MiniMax-M3.1-Flash；Pi 的 Step Router V1 | 明确的多文件开发、UI 和工具链任务优先固定 MiniMax；工作跨度变化、允许自动路由时用 mixed 选 Router。要求可复现、锁模型或独立异构审查时显式选择固定模型。 |
-| 四 | Pi 的 Step 5 | 疑难集成、跨模块设计及复杂故障归因。先列出约束、失败证据和验收条件。 |
+- **第一档**优先消耗合适的周期额度。常规开发可以使用 MiniMax Code 的 MiniMax-M3.1-Flash；用户说明其额度五小时限额。Step 3.7 Flash 适合高频工具调用，CodeBuddy Hy4 Flash 用于范围清楚的常规实现与整理（目录 0.03×）。Step Router V1 是自动路由选项，按用户使用经验大多落 Step 3.7；固定模型、可重复对照及异构审查应显式选模型。
+- **第二档**用 CodeBuddy GLM-5.3-Flash 或 DeepSeek V4.1 Flash 处理有依据的局部疑难或算法分析；双端以 Hub 当前精确 ID 和目录为准。0.08× 和 0.11× 是此次 CodeBuddy 快照，历史 V4 Flash 0.06× 不作为现行候选。
+- **第三档**用 Step 5 处理复杂工程、长链根因与方案取舍。第四层是独立审查和交叉验证，不把不同套餐的倍率或模型名直接当成能力排序。百炼、火山 Coding、火山 Agent Plan 不进入自动付费树。宿主的目录、订阅窗口和用量分别核对；未取得的余额不得估算。
 
-档位表示选型建议。不同订阅的倍率、限额和实际成本独立。使用实际 Paseo provider 的精确 ID。宿主只提供 V4.1 时保留版本区别，未登记的 V4 候选可改走已授权的同档 Step 3.7。Step Plan 使用 Pi 的 `stepfun/` 区域并核对套餐端点。百炼、火山 Coding、火山 Agent Plan 退出自动决策和批量探活。按量付费及其他未入表通道须单独授权。
+## 通道、权限与接手
 
-## 权限与接手
+先确定目标工作区和目标模型，再判宿主：Codex 主会话派 Codex **开发**走原生 subagent；Claude Code 主会话派 Claude **开发**同理。在 Paseo 里启动的主会话及 WB 都执行此规则。代码审查使用独立会话，独验按项目门禁保留。原生子任务用父宿主的工具保存子任务标识与产物，无法启动时报告缺项。脚本任务直接执行。
 
-初始任务写明目标目录、读写范围和允许的命令。Codex 优先 auto-review；CodeBuddy 纯分析可用 plan，开发优先 auto，宿主缺此模式时用 acceptEdits。MiniMax Code 开发用 default；Pi 依适配器运行，不传不存在的 modeId。权限级别以宿主可用模式和实际回读为准，生产、对外和破坏性操作沿用业务授权。目录提供模型专用的 thinking 枚举时才传该字段。
+Paseo 新执行席按实际可用的 **Bypass Permissions → Full Access → Default** 顺序设置；Pi 如不暴露模式则省略 modeId。显式只读或独立审查按只读任务约束执行。原生开发继承父会话可用权限，宿主边界以及生产写入、对外发送等原有授权继续生效。
 
-创建后执行 `check-child --id <ID> --decision <派单回执 JSON> --parent <父ID>`。父子归属、已生效模型/模式或思考档不符时先处理差异。发现待审批向负责人回报具体操作及所缺授权；确认权限事件和工具实际生效后再签收。等待时可用有截止时间的 `--wait` 在本地观察。Paseo 主会话的正式委派继续使用可见子会话；独立 Codex CLI 的短只读并行子任务可以评估原生 subagent。两种路径的 token 差额需要同任务实测。
+`check-child --id <ID> --decision <派单回执 JSON> --parent <父ID>` 用于 Paseo 子会话，核对已生效模型、权限、待批请求和归属。原生通道使用父宿主的状态、返回结果和实际产物验收。模型选型与通道的实测节省需同任务对照。
 
-机器可读的生效目录见 [model-catalog.json](model-catalog.json)。过往评测、钱包阶梯及回退记录见 [历史快照](history/pre-personal-plans/model-routing.md)。
+机器可读目录见 [model-catalog.json](model-catalog.json)，历史规则见 [历史快照](history/pre-personal-plans/model-routing.md)。

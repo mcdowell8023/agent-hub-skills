@@ -120,3 +120,14 @@ rift-mail-triage/scripts/rift-mail send --uid 456 --apply  # 仅在用户明确�
 - `rift-dispatch/model-catalog.json` — 模型结构化数据（费率 / 限免 / 盲评分数 / provider 映射）
 - `rift-dispatch/model-routing.md` — 模型选择与 provider 路由规则
   > ⚠️ 旧的 `smart-dispatch/model-profiles.json` 已被这两个文件取代。
+
+## 派发、团队和无人值守技能的双端更新
+
+这三项由 rift-skillmgr 清单的 source_repo、branch 和 pinned_commit 决定源版本。先提交并推送对应特性分支，再更新维护清单中的完整 SHA。Mac 和 Hub 各运行一次：
+
+```bash
+python3 scripts/sync-workflow-skills.py
+python3 scripts/sync-workflow-skills.py --execute
+```
+
+该命令基于现有维护清单，仅选择 rift-dispatch、rift-team、rift-unattended，按真实安装目录展开可选运行时。执行时验证远端 SHA 与本地分支、只做快进，再调用正式 rift-skillmgr 的 apply 并回读安装点，最后记录完整清单状态。需要使用已登记 SSH 远端时可传 `--remote`。默认分支合入遵循原审查和授权流程。

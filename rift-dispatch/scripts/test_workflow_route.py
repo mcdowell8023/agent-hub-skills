@@ -1,6 +1,10 @@
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
+import os
+from pathlib import Path
+import tempfile
+import json
 from unittest.mock import patch
 from workflow_route import route
 from workflow_route import resolve, child_state, no_workspace_policy
@@ -8,6 +12,10 @@ from workflow_route import resolve, child_state, no_workspace_policy
 WB = {"rule":"wb-free-pool-only","allow":{"upstreams":["codex","claude"],"freePool":True},
       "fallback":{"upstream":"codex","model":"gpt-6.1-terra","thinking":"medium"}}
 PERSONAL = {"rule":None}
+MINIMAX = "minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking"
+STEP_FLASH = "pi/stepfun/step-3.7-flash"
+STEP_ROUTER = "pi/stepfun/step-router-v1"
+DS_FLASH = "codebuddy-code/deepseek-v4.1-flash"
 PROVIDERS = {
     "codex": {"status":"available","modes":"Default Permissions, Auto-review, Full Access","defaultMode":"auto-review"},
     "codebuddy-code":{"status":"available","modes":"Always Ask, Accept Edits, Auto","defaultMode":"default"},
@@ -27,57 +35,165 @@ def models(provider):
 
 class Routes(unittest.TestCase):
     def pick(self,policy,task,**kw):
-        return resolve(policy,task,PROVIDERS,models,**kw)
+        return resolve(policy,task,PROVIDERS,models,**{"parent_provider":"pi", **kw})
 
     def test_wb(self):
         for task,model in [("read","gpt-6-luna"),("verification","gpt-6.1-terra"),("fix","gpt-6.1-terra"),("development","gpt-6.2-sol")]:
             out=self.pick(WB,task)
             self.assertEqual(out["provider"],"codex/"+model)
-            self.assertEqual(out["settings"],{"modeId":"auto-review","thinkingOptionId":"medium"})
+            self.assertEqual(out["settings"],{"modeId":"full-access","thinkingOptionId":"medium"})
         self.assertEqual(self.pick(WB,"complex")["settings"]["thinkingOptionId"],"high")
         self.assertEqual(self.pick(WB,"read",thinking="high")["settings"]["thinkingOptionId"],"high")
         self.assertEqual(self.pick(WB,"script")["action"],"run-script")
 
     def test_personal_topology(self):
-        for task,expected in [("read","codebuddy-code/hy4flash"),("fix","codebuddy-code/glm-5.3-flash"),
-                              ("development","minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking"),
-                              ("mixed","pi/stepfun/step-router-v1"),("complex","pi/stepfun/step-5")]:
-            out=self.pick(PERSONAL,task)
-            self.assertEqual(out["provider"],expected)
-            if expected.startswith("pi/"):self.assertNotIn("modeId",out["settings"])
-        out=self.pick(PERSONAL,"algorithm")
-        self.assertEqual(out["provider"],"pi/stepfun/step-3.7-flash")
-        self.assertNotIn("deepseek-v4.1-flash",out["provider"])
+        for task,expected,tier in [("read",STEP_FLASH,1),("mixed",STEP_FLASH,1),
+                                  ("routine",MINIMAX,1),("development",MINIMAX,1),
+                                  ("fix","codebuddy-code/glm-5.3-flash",2),
+                                  ("algorithm",DS_FLASH,2),("complex","pi/stepfun/step-5",3)]:
+            with self.subTest(task=task):
+                result=self.pick(PERSONAL,task)
+                self.assertEqual((result["provider"],result["tier"]),(expected,tier))
+                if expected.startswith("pi/"):
+                    self.assertNotIn("modeId",result["settings"])
+        router = self.pick(PERSONAL,"mixed",only=STEP_ROUTER)
+        self.assertEqual((router["provider"],router["tier"]),(STEP_ROUTER,1))
+        self.assertEqual(self.pick(PERSONAL,"complex",tier=4)["action"],"blocked")
+        review=self.pick(PERSONAL,"review",tier=4)
+        self.assertEqual((review["action"],review["provider"],review["tier"]),
+                         ("create-child","pi/stepfun/step-5",4))
 
-    def test_bounded_implementation_can_start_in_first_tier_with_write_mode(self):
-        self.assertEqual(self.pick(PERSONAL,"routine")["provider"],"codebuddy-code/hy4flash")
-        self.assertEqual(self.pick(PERSONAL,"routine")["settings"]["modeId"],"auto")
-        self.assertEqual(self.pick(WB,"routine")["provider"],"codex/gpt-6.1-terra")
-
-    def test_mac_can_use_installed_codebuddy_without_losing_the_pinned_catalog(self):
-        p=dict(PROVIDERS)
-        p["codebuddy-local"]=PROVIDERS["codebuddy-code"]
+    def test_first_tier_fallback_and_mac_codebuddy_alias(self):
+        p={"codebuddy-local": PROVIDERS["codebuddy-code"]}
         def catalogs(provider):
-            if provider=="codebuddy-code":return [{"id":"deepseek-v4-flash","thinkingOptionIds":[]}]
-            return models("codebuddy-code") if provider=="codebuddy-local" else models(provider)
-        self.assertEqual(resolve(PERSONAL,"read",p,catalogs)["provider"],"codebuddy-local/hy4flash")
-        self.assertEqual(resolve(PERSONAL,"algorithm",p,catalogs)["provider"],"codebuddy-code/deepseek-v4-flash")
+            return models("codebuddy-code") if provider=="codebuddy-local" else []
+        self.assertEqual(resolve(PERSONAL,"routine",p,catalogs)["provider"],"codebuddy-local/hy4flash")
+        self.assertEqual(resolve(PERSONAL,"algorithm",p,catalogs)["provider"],
+                         "codebuddy-local/deepseek-v4.1-flash")
+        old=lambda _: [{"id":"deepseek-v4-flash"}]
+        self.assertEqual(resolve(PERSONAL,"algorithm",p,old)["action"],"unavailable")
 
-    def test_stop_and_permissions(self):
+    def test_permissions_follow_provider_specific_ids(self):
+        cases=[
+            ("codebuddy-code", "hy4flash", "Always Ask, Auto, Full Access, Bypass Permissions","bypassPermissions"),
+            ("codebuddy-code", "hy4flash", "Always Ask, Auto, Full Access","fullAccess"),
+            ("codebuddy-code", "hy4flash", "Auto, Accept Edits, Always Ask","default"),
+            ("minimax-code", MINIMAX.split("/",1)[1], "Plan, Default", "default"),
+            ("codex","gpt-6.1-terra","Default Permissions, Auto-review","auto"),
+            ("qoderclicn","gfmodel","Default, Bypass Permissions","yolo")]
+        from workflow_route import prepare
+        for provider,model,modes,expected in cases:
+            with self.subTest(provider=provider,modes=modes):
+                out=prepare([provider+"/"+model],{provider:{"modes":modes,"status":"available"}},
+                            lambda _: [{"id":model}],"medium")
+                self.assertEqual(out["settings"]["modeId"],expected)
         self.assertEqual(resolve(PERSONAL,"complex",PROVIDERS,lambda p:[])["action"],"unavailable")
         self.assertEqual(self.pick({"rule":"custom","allow":{"upstreams":[]}},"development")["action"],"blocked")
-        p=dict(PROVIDERS)
-        p["codebuddy-code"]={"status":"available","modes":"Always Ask, Accept Edits, Plan, Bypass Permissions","defaultMode":"default"}
-        out=resolve(PERSONAL,"fix",p,models)
-        self.assertEqual(out["settings"]["modeId"],"acceptEdits")
         self.assertTrue(no_workspace_policy("~/wb/projects/example",PERSONAL))
         self.assertFalse(no_workspace_policy("~/AgentWorkspace/projects/test",PERSONAL))
 
-    def test_read_task_uses_plan_mode_when_available(self):
-        p=dict(PROVIDERS)
-        p["codebuddy-code"]={"status":"available","modes":"Always Ask, Accept Edits, Plan","defaultMode":"default"}
-        self.assertEqual(resolve(PERSONAL,"read",p,models)["settings"]["modeId"],"plan")
-        self.assertEqual(resolve(PERSONAL,"fix",p,models)["settings"]["modeId"],"acceptEdits")
+    def test_review_is_independent_and_readonly_even_for_same_family(self):
+        decision=self.pick(WB,"review",parent_provider="codex")
+        self.assertEqual(decision["action"],"create-child")
+        self.assertFalse(decision["background"])
+        self.assertEqual(decision["access"],"read-only")
+        self.assertTrue(decision["requiredInstructions"])
+        self.assertEqual(decision["independent"],True)
+        p={"codebuddy-code":{"status":"available","modes":"Bypass Permissions, Plan"}}
+        out=resolve(PERSONAL,"review",p,models,only="codebuddy-code/glm-5.3-flash")
+        self.assertEqual(out["settings"]["modeId"],"plan")
+        self.assertEqual(resolve(PERSONAL,"review",p,models,only=STEP_ROUTER)["action"],"blocked")
+
+    def test_native_decisions_use_host_arguments_only(self):
+        for parent,spec,tool in [("codex-compact-400k","codex/gpt-6.2-sol","spawn_agent"),
+                                 ("Claude Code","claude/sonnet","Agent")]:
+            with self.subTest(parent=parent), patch("workflow_route.native_codex_models",return_value=models("codex")):
+                out=resolve(WB,"development",{},lambda _:self.fail("Paseo used"),
+                            only=spec,parent_provider=parent)
+                self.assertEqual((out["action"],out["tool"],out["permission"]),("native-subagent",tool,"inherit"))
+                self.assertEqual(out["arguments"]["model"],spec.split("/",1)[1])
+                self.assertTrue({"settings","background","notifyOnFinish"}.isdisjoint(out))
+                self.assertTrue({"modeId","thinkingOptionId","permission_mode"}.isdisjoint(out["arguments"]))
+                if tool=="spawn_agent":
+                    self.assertEqual(out["arguments"]["fork_turns"],"none")
+                    self.assertEqual(out["arguments"]["reasoning_effort"],"medium")
+                else:
+                    self.assertEqual(out["arguments"]["effort"],"medium")
+
+    def test_external_wallet_requires_explicit_authorization_in_personal_scope(self):
+        spec="claude/sonnet"
+        for wallet in [None,"codex"]:
+            self.assertEqual(self.pick(PERSONAL,"development",only=spec,parent_provider="claude",
+                                       authorize_provider=wallet)["action"],"blocked")
+        out=self.pick(PERSONAL,"development",only=spec,parent_provider="claude",authorize_provider="claude")
+        self.assertEqual(out["action"],"native-subagent")
+        restricted=dict(WB,allow={"upstreams":["codex"]})
+        self.assertEqual(self.pick(restricted,"development",only=spec,parent_provider="claude",
+                                   authorize_provider="claude")["action"],"blocked")
+        self.assertEqual(self.pick(WB,"development",only="claude/typo",parent_provider="claude")["action"],"blocked")
+        self.assertEqual(self.pick(WB,"development",only="codex/gpt-6.2-sol",parent_provider="claude")["action"],
+                         "create-child")
+
+    def test_detect_parent_prefers_actual_paseo_and_cli_markers(self):
+        from workflow_route import detect_parent
+        with patch.dict(os.environ,{"PASEO_AGENT_ID":"parent","CODEX_THREAD_ID":"outer"},clear=True), \
+                patch("workflow_route.json_command",return_value={"Provider":"claude"}) as inspect:
+            self.assertEqual(detect_parent(),"claude")
+            inspect.assert_called_once_with(["paseo","inspect","parent","--json"])
+        for env,expected in [({"CODEX_THREAD_ID":"id"},"codex"),({"CLAUDECODE":"1"},"claude"),
+                             ({"CLAUDE_CODE_OAUTH_TOKEN":"unused"},None),({},None)]:
+            with patch.dict(os.environ,env,clear=True):
+                self.assertEqual(detect_parent(),expected)
+        with patch.dict(os.environ,{"PASEO_AGENT_ID":"unknown","CODEX_THREAD_ID":"outer"},clear=True), \
+                patch("workflow_route.json_command",side_effect=OSError()):
+            self.assertIsNone(detect_parent())
+
+    def test_native_cli_route_uses_local_model_catalog_without_paseo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp,"models_cache.json").write_text(json.dumps({"models":[
+                {"slug":"gpt-6.2-sol","supported_reasoning_levels":[{"effort":"medium"}]}]}))
+            def command(args):
+                if "--cwd" in args:
+                    return WB
+                self.fail("unexpected external catalog or probe " + str(args))
+            with patch.dict(os.environ,{"CODEX_HOME":tmp,"CODEX_THREAD_ID":"id"},clear=True), \
+                    patch("workflow_route.json_command",side_effect=command):
+                args=["--cwd","~/wb","--task","development","--pool","paid"]
+                self.assertEqual(route(args,lambda *a:self.fail())["action"],"native-subagent")
+                self.assertEqual(route(args+["--thinking","max"],lambda *a:self.fail())["action"],"unavailable")
+                self.assertEqual(route(args+["--model","codex/gpt-6-luna"],lambda *a:self.fail())["action"],"unavailable")
+
+    def test_explicit_same_tier_replacement_after_minimax_limit(self):
+        for only in (STEP_FLASH,"codebuddy-code/hy4flash"):
+            with self.subTest(only=only):
+                result=self.pick(PERSONAL,"development",tier=1,only=only)
+                self.assertEqual((result["tier"],result["provider"]),(1,only))
+
+    def test_claude_paseo_mode_labels_and_review_plan(self):
+        providers={"claude":{"status":"available","modes":"Plan Mode, Always Ask, Bypass"}}
+        catalog=lambda _: [{"id":"claude-sonnet-5-5","thinkingOptionIds":["medium","high"]}]
+        for task,mode in [("development","bypassPermissions"),("review","plan")]:
+            with self.subTest(task=task):
+                out=resolve(WB,task,providers,catalog,only="claude/claude-sonnet-5-5",parent_provider="codex")
+                self.assertEqual(out["settings"]["modeId"],mode)
+        self.assertEqual(self.pick(WB,"development",only="claude",parent_provider="codex")["action"],"blocked")
+        self.assertEqual(self.pick(WB,"development",parent_provider="codxe")["reason"],"parent-provider-unknown")
+
+    def test_missing_paseo_keeps_cli_fallback_and_free_only_boundary(self):
+        def command(args):
+            if "--cwd" in args:
+                return WB
+            raise FileNotFoundError("paseo")
+        with patch("workflow_route.json_command",side_effect=command), \
+                patch("workflow_route.native_codex_models",return_value=models("codex")):
+            args=["--cwd","~/wb","--task","development","--parent-provider","codex"]
+            self.assertEqual(route(args,lambda *a:self.fail())["action"],"native-subagent")
+            self.assertEqual(route(args+["--pool","free"],lambda *a:self.fail())["action"],"unavailable")
+
+    def test_local_policy_parse_error_is_a_blocked_decision(self):
+        with patch("workflow_route.json_command",side_effect=ValueError("bad policy")):
+            result=route(["--cwd","~/wb","--task","development"],lambda *a:self.fail())
+        self.assertEqual(result,{"action":"blocked","reason":"workspace-policy-unresolved"})
 
     def test_permission_cannot_be_verified_from_missing_readback(self):
         plan={"provider":"pi/stepfun/step-5","settings":{}}
@@ -85,9 +201,9 @@ class Routes(unittest.TestCase):
 
     def test_explicit_model_in_same_scope(self):
         self.assertEqual(self.pick(WB,"development",only="codex/gpt-6-luna")["provider"],"codex/gpt-6-luna")
-        self.assertEqual(self.pick(WB,"read",only="pi/stepfun/step-5")["action"],"unavailable")
-        self.assertEqual(self.pick(PERSONAL,"read",only="pi/stepfun/step-5")["tier"],4)
-        self.assertEqual(self.pick(PERSONAL,"read",only="pi/stepfun-payg/step-5")["action"],"unavailable")
+        self.assertEqual(self.pick(WB,"read",only="pi/stepfun/step-5")["action"],"blocked")
+        self.assertEqual(self.pick(PERSONAL,"read",only="pi/stepfun/step-5")["tier"],3)
+        self.assertEqual(self.pick(PERSONAL,"read",only="pi/stepfun-payg/step-5")["action"],"blocked")
 
     def test_free_only_stops_with_no_verified_free_result(self):
         def catalog(args):

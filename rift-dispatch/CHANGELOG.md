@@ -1,5 +1,11 @@
 # Rift Dispatch — 变更记录
 
+## 同族原生开发与独立审查
+
+- 工作区（含 WB）与个人项目统一按主脑和目标 provider 区分原生开发及独立审查；新 Paseo 执行席按 Bypass Permissions、Full Access、Default 选择可用模式。
+- 个人一档优先用已购 MiniMax 五小时窗口和 Step 3.7 Flash，Hy4 Flash 同档；二档 GLM 与 DeepSeek V4.1；Router 作为自动模型另计，Step 5 作为复杂任务固定选择。
+- 三项 workflow skill 按远端分支提交、维护清单 pin、rift-skillmgr dry-run/apply 和两端回读发布，维护命令见仓库 README。
+
 ## 价格、任务与权限联合派单
 
 - WB 的 Codex 订阅按任务选择 Luna / medium、Terra / medium、Sol / medium 或 high。

@@ -174,7 +174,7 @@ def main():
         except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError) as exc:
             result = {"action":"unavailable","reason":type(exc).__name__}
         print(json.dumps(result))
-        return 0 if result["action"] in ("create-child","run-script","idle","running","finished") else 2
+        return 0 if result["action"] in ("create-child","native-subagent","run-script","idle","running","finished") else 2
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     plan = sub.add_parser("plan")
