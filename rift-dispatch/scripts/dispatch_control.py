@@ -167,6 +167,14 @@ def check_candidate(agent, model, account):
 
 
 def main():
+    if sys.argv[1:2] in (["route"], ["check-child"]):
+        from workflow_route import route, check_child
+        try:
+            result = route(sys.argv[2:], verified_candidate) if sys.argv[1] == "route" else check_child(sys.argv[2:])
+        except (subprocess.SubprocessError, OSError, KeyError, ValueError, TypeError) as exc:
+            result = {"action":"unavailable","reason":type(exc).__name__}
+        print(json.dumps(result))
+        return 0 if result["action"] in ("create-child","run-script","idle","running","finished") else 2
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     plan = sub.add_parser("plan")
@@ -197,11 +205,7 @@ def main():
             agent = candidate["agent"]
             if args.provider and agent != args.provider:
                 continue
-            account = account_action(agent, ["--status"])
-            root = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"rift-dispatch"/"probes"
-            tag = account.get("stamp") if account.get("effective") else None
-            attempt = cached_check(root, agent, args.model, tag,
-                                   lambda: check_candidate(agent, args.model, account))
+            attempt = verified_candidate(agent, args.model)
             checks[agent] = attempt
             if attempt["eligible"] or args.provider:
                 result = dict(attempt, provider=candidate["provider"])
@@ -209,6 +213,15 @@ def main():
         result["checks"] = checks
     print(json.dumps(result))
     return 2 if result.get("eligible") is False else 0
+
+
+def verified_candidate(agent, model):
+    account = account_action(agent, ["--status"])
+    root = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"rift-dispatch"/"probes"
+    tag = account.get("stamp") if account.get("effective") else None
+    # Use one receipt for the same CodeBuddy model regardless of how it was requested.
+    key = None if agent == "codebuddy" and model == "hy4flash-free" else model
+    return cached_check(root, agent, key, tag, lambda: check_candidate(agent, model, account))
 
 
 if __name__ == "__main__":

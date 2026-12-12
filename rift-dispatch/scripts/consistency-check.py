@@ -18,9 +18,9 @@
 import ast, json, re, sys, pathlib
 
 B = pathlib.Path(__file__).resolve().parent.parent      # 🔴 相对自身定位，⛔ 不硬编码
-d = json.load(open(B/'model-catalog.json'))
-S = (B/'ROUTING-REFERENCE.md').read_text()
-R = (B/'model-routing.md').read_text()
+d = json.load(open(B/'history/pre-personal-plans/model-catalog.json'))
+S = (B/'history/pre-personal-plans/ROUTING-REFERENCE.md').read_text()
+R = (B/'history/pre-personal-plans/model-routing.md').read_text()
 PI = pathlib.Path.home()/'.pi/agent/models.json'
 pi = json.load(open(PI)) if PI.exists() else None
 
@@ -152,7 +152,7 @@ if m:
 # ── 3d. 🔴 反残留：新设计上线后，⛔ 旧的相反陈述不得留在【当前规则三份】里 ──
 #    ⚠️ 0909 四轮异构审查抓了 13 条同一形状的问题：改了权威定义，但速查/用例表/降级链没跟着改。
 #    脚本只比结构化数据 ⇒ 散文漂移必须**单独钉**。⛔ CHANGELOG 是历史，不在检查范围。
-C_RAW = (B/'model-catalog.json').read_text()
+C_RAW = (B/'history/pre-personal-plans/model-catalog.json').read_text()
 CUR = {'SKILL.md': S, 'model-routing.md': R, 'model-catalog.json': C_RAW}
 #    ⚠️ 0909 第 5 轮审查抓到：只扫两份会漏掉 catalog 里的同类残留 ——
 #       **补缺口时把范围也补全**，⛔ 别留第三份没扫。

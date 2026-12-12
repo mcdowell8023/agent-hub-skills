@@ -1,5 +1,11 @@
 # Rift Dispatch — 变更记录
 
+## 价格、任务与权限联合派单
+
+- WB 的 Codex 订阅按任务选择 Luna / medium、Terra / medium、Sol / medium 或 high。
+- 个人四档只用已登记的 CodeBuddy、MiniMax Code 和 Pi Step Plan。历史付费树移至 history，自动探活撤下退役套餐。
+- 从本机目录读取实际模型与思考能力，按任务生成可支持的模式。派单后 check-child 回读身份、模式、模型和待审批事件。
+
 ## 2026-12-12
 
 - 根据用户实测，将 GLM-5.3-Flash（`gfmodel`）列为 Qoder 的首选和可派发模型。在实时零倍率候选内优先尝试它。补记免费模型排队导致暂时无正文的排障口径。

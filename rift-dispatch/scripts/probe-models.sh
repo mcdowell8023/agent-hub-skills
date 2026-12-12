@@ -44,24 +44,9 @@ S="$(cd "$(dirname "$0")" && pwd)"
 #    📜 2026-10-06：原 priority 1 的 openrouter-free/stealth/space-bunny-alpha 已下线（404）并删除。
 #    🔴 2026-11-19：cb 免费档换成 hy4flash-free（用户 /model 面板，hy3 已被服务端移出清单）；qfmodel 转付费 0.10x 移出 ⇒ 现为两条
 #    🔴 2026-11-15：JoyCode 底座换成 JoyCode.app 本地代理 + shim，条目改 JoyAI-Code-1.6（IDE 已卸载）
-DEFAULT=(codebuddy-code/hy4flash-free
-         joycode/joycode/JoyAI-Code-1.6
-         codex/codex
-         volcengine-coding/deepseek-v4.1-flash
-         volcengine-agent-plan/deepseek-v4.1-flash
-         bailian-token-plan/deepseek-v4.1-flash
-         codebuddy-code/glm-5.3-flash)
-# ⭐ codex/codex（P2-6，2026-10-06）：审查默认落点必须被预探 —— 此前阶梯 ①②③ 都在 DEFAULT、唯独默认档不在，
-#    额度耗尽只能在真派活时撞上。`codex` 槽位 = 用 ~/.codex/config.toml 的 model；探活一次 ~16 token 订阅额度，成本可忽略。
-ALL=("${DEFAULT[@]}"
-     codebuddy-code/deepseek-v4.1-flash
-     volcengine-coding/glm-5.3-flash
-     volcengine-coding/deepseek-v4-flash
-     volcengine-agent-plan/deepseek-v4-flash
-     bailian-token-plan/qwen3.8-max
-     codebuddy-code/kimi-k3-1
-     codebuddy-code/space-bunny)   # ⚠️ cb/glm 已在 DEFAULT 里，别重复；space-bunny 2026-10-02 起在 cb 白名单（收费，探一次 ≈0.03~0.14 credits）
-
+DEFAULT=(codebuddy-code/hy4flash-free)
+# Legacy diagnostics are explicit. No retired subscription is part of an automatic scan.
+ALL=("${DEFAULT[@]}")
 FORCE=0; _args=()
 for a in "$@"; do [ "$a" = "--force" ] && FORCE=1 || _args+=("$a"); done   # ⭐ --force 放哪都认
 set -- ${_args[@]+"${_args[@]}"}
@@ -239,7 +224,7 @@ CODEX_EXHAUSTED_RX_DEFAULT='out of credits|usage limit|HTTP 401|HTTP 429'
 
 probe_codex() {  # $1=model（省略 / 为 "codex" ⇒ 用 ~/.codex/config.toml 的 model）；判 rc + assistant 段正文
   local rx
-  rx=$(sed -n "s/^CODEX_EXHAUSTED_RX[[:space:]]*=[[:space:]]*r'\([^']*\)'.*/\1/p" "$S/ROUTING-REFERENCE.md" 2>/dev/null | head -1)
+  rx=$(sed -n "s/^CODEX_EXHAUSTED_RX[[:space:]]*=[[:space:]]*r'\([^']*\)'.*/\1/p" "$S/../history/pre-personal-plans/ROUTING-REFERENCE.md" 2>/dev/null | head -1)
   rx="${rx:-$CODEX_EXHAUSTED_RX_DEFAULT}"
   # ⚠️ 带超时并杀进程组（范式抄 probe_qcn；MEMORY：只杀子进程=没超时）。⛔ < /dev/null 只是堵住了 stdin 一种挂法
   python3 - "$1" "$PROBE_DIR" "${RIFT_PROBE_CODEX_TIMEOUT:-120}" "$rx" <<'PY'
