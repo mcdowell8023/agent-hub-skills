@@ -174,7 +174,7 @@ def probe_result(data, adapter, nonce, names):
 
 
 def recovery(message):
-    if re.search(r"RESOURCE_LIMIT|isQueued|retryAfterSeconds", message, re.I):
+    if re.search(r"RESOURCE_LIMIT|isQueued[\"']?\s*[:=]\s*true|retryAfterSeconds", message, re.I):
         return "backoff"
     if not re.search(r"\b429\b|rate[_ -]?limit|quota[_ -]?(?:exceeded|exhausted)|额度耗尽", message, re.I):
         return "diagnose"
@@ -183,6 +183,61 @@ def recovery(message):
     if re.search(r"(?:account|user|个人|账号).{0,24}(?:quota|额度).{0,16}(?:exceed|exhaust|limit|用尽|耗尽)", message, re.I):
         return "account-quota"
     return "backoff"
+
+
+QUEUE_MARK = re.compile(r"isQueued[\"']?\s*[:=]\s*true|RESOURCE_LIMIT", re.I)
+SHARED_WINDOW = re.compile(r"organization|workspace|service[- ]wide|per[- ]ip|concurren", re.I)
+RETRY_AFTER = re.compile(r"retryAfterSeconds[\"']?\s*[:=]\s*(\d+)", re.I)
+
+
+def retry_after_seconds(diagnostic):
+    """Server-requested wait in seconds, when the diagnostic names one."""
+    match = RETRY_AFTER.search(diagnostic)
+    return int(match.group(1)) if match else None
+
+
+def probe_reason(diagnostic):
+    """Classify a probe failure into a safe reason code.
+
+    An explicit queue on this model is not a plain rate limit and not an
+    account exhaustion: it gets its own code so the cache can cool down longer.
+    A false isQueued flag is not a queue.
+    """
+    if QUEUE_MARK.search(diagnostic) and not SHARED_WINDOW.search(diagnostic):
+        return "model-queued"
+    return recovery(diagnostic)
+
+
+def probe_clock(now):
+    """A scalar clock repeats for entry and completion; a callable advances."""
+    if now is None:
+        return time.time()
+    return now() if callable(now) else now
+
+
+def failure_cooldown(result, short):
+    """Queued or timed-out probes cool down for at least 300s; others briefly.
+
+    A server-requested wait (retryAfterSeconds) wins over the base spans.
+    """
+    if result.get("eligible"):
+        return 0
+    span = 300 if result.get("reason") in ("model-queued", "probe-timeout") else short
+    retry = result.get("retry_after")
+    if isinstance(retry, (int, float)) and not isinstance(retry, bool) and retry > 0:
+        span = max(span, int(retry))
+    return span
+
+
+def server_reset(result, done):
+    """When the provider names a later reset instant, honor it up to a week."""
+    value = result.get("provider_reset")
+    try:
+        date, offset = value.split(" UTC")
+        zone = ("+" if int(offset) >= 0 else "-") + f"{abs(int(offset)):02d}:00"
+        return min(datetime.fromisoformat(date + zone).timestamp(), done + 7 * 86400)
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def free_keys(provider=None, requested=None):
@@ -280,8 +335,17 @@ def gift_run_probe(key, stamp=None):
         data = answer(probe, cli_name, nonce)
     except ProbeFailure as exc:
         gift_credits.observe(exc.diagnostic, "probe", launch)
-        return {"eligible": False, "reason": recovery(exc.diagnostic), "creditSource": "gift"}
-    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        attempt = {"eligible": False, "reason": probe_reason(exc.diagnostic), "creditSource": "gift"}
+        retry = retry_after_seconds(exc.diagnostic)
+        if retry:
+            attempt["retry_after"] = retry
+        reset = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC[+-]\d{1,2})", exc.diagnostic)
+        if reset:
+            attempt["provider_reset"] = reset[1]
+        return attempt
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return {"eligible": False, "reason": "probe-timeout", "creditSource": "gift"}
+    except (OSError, ValueError) as exc:
         return {"eligible": False, "reason": type(exc).__name__, "creditSource": "gift"}
     ok, identity = gift_receipt(data, probe["adapter"], nonce, {row["id"], cli_name})
     return {"eligible": ok, "model": row["id"], "modelIdentity": identity,
@@ -294,7 +358,10 @@ def gift_cached(root, key, stamp, check, now=None):
 
     A new launch slot or a different model never reuses an older receipt. A
     retirement outranks the cache: once every authorized slot is spent the path
-    stops even if a usable receipt is still on disk.
+    stops even if a usable receipt is still on disk. The TTL counts from the
+    moment the probe completed: a queued or timed-out probe keeps the slot out
+    of rotation for at least 300 seconds, other failures only briefly, and a
+    server-named reset instant wins over both.
     """
     if gift_credits.is_retired():
         return {"eligible": False, "reason": "qoder-gift-credits-exhausted", "creditSource": "gift"}
@@ -305,15 +372,25 @@ def gift_cached(root, key, stamp, check, now=None):
     path = root / (digest + ".json")
     with (root / (digest + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        clock = time.time() if now is None else now
+        clock = probe_clock(now)
         try:
             entry = json.loads(path.read_text())
             if entry["created"] <= clock < entry["until"] and not gift_credits.is_retired():
-                return dict(entry["result"], cached=True)
+                return dict(entry["result"], cached=True,
+                            cacheRemaining=max(0, int(entry["until"] - clock)))
         except (OSError, ValueError, KeyError, TypeError):
             pass
         result = check()
-        until = clock + (120 if result.get("eligible") else 30)
+        done = probe_clock(now)
+        if result.get("eligible"):
+            until = done + 120
+        else:
+            span = failure_cooldown(result, 30)
+            until = done + span
+            result = dict(result, cooldownSeconds=span)
+        extension = server_reset(result, done)
+        if extension:
+            until = max(until, extension)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
             json.dump({"created": clock, "until": until, "result": result}, out)
         os.replace(out.name, path)
@@ -343,6 +420,14 @@ def account_action(agent, args, diagnostic=""):
 
 
 def cached_check(root, agent, model, stamp, check, now=None):
+    """Reuse a free-pool probe receipt under an exclusive lock.
+
+    Concurrent callers on the same account, model and stamp probe once: the
+    lock serializes them and latecomers read the fresh entry. The TTL counts
+    from the moment the probe completed; a queued or timed-out result cools
+    down for at least 300 seconds, other failures briefly, and a server-named
+    reset instant wins over both.
+    """
     if not stamp:
         return check()
     key = hashlib.sha256(json.dumps([CATALOG.fingerprint, agent, model, stamp]).encode()).hexdigest()
@@ -350,23 +435,25 @@ def cached_check(root, agent, model, stamp, check, now=None):
     path = root / (key + ".json")
     with (root / (key + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        clock = time.time() if now is None else now
+        clock = probe_clock(now)
         try:
             entry = json.loads(path.read_text())
             if entry["created"] <= clock < entry["until"]:
-                return dict(entry["result"], cached=True)
+                return dict(entry["result"], cached=True,
+                            cacheRemaining=max(0, int(entry["until"] - clock)))
         except (OSError, ValueError, KeyError, TypeError):
             pass
         result = check()
-        until = clock + (300 if result.get("eligible") else 60)
-        if result.get("provider_reset"):
-            try:
-                value = result["provider_reset"]
-                date, offset = value.split(" UTC")
-                timezone = ("+" if int(offset) >= 0 else "-") + f"{abs(int(offset)):02d}:00"
-                until = max(until, min(datetime.fromisoformat(date + timezone).timestamp(), clock + 7*86400))
-            except (ValueError, TypeError):
-                pass
+        done = probe_clock(now)
+        if result.get("eligible"):
+            until = done + 300
+        else:
+            span = failure_cooldown(result, 60)
+            until = done + span
+            result = dict(result, cooldownSeconds=span)
+        extension = server_reset(result, done)
+        if extension:
+            until = max(until, extension)
         with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
             json.dump({"created":clock,"until":until,"result":result},out)
         os.replace(out.name,path)
@@ -377,11 +464,10 @@ def check_candidate(key, agent, account):
     try:
         return run_probe(key)
     except ProbeFailure as exc:
-        reason = recovery(exc.diagnostic)
-        if (re.search(r"isQueued|RESOURCE_LIMIT", exc.diagnostic, re.I)
-                and not re.search(r"organization|workspace|service[- ]wide|per[- ]ip|concurren", exc.diagnostic, re.I)):
-            reason = "model-queued"
-        attempt = {"eligible": False, "reason": reason}
+        attempt = {"eligible": False, "reason": probe_reason(exc.diagnostic)}
+        retry = retry_after_seconds(exc.diagnostic)
+        if retry:
+            attempt["retry_after"] = retry
         if attempt["reason"] == "account-quota" and account.get("effective"):
             effect = account_action(agent, ["--apply", "--stamp", account["stamp"]], exc.diagnostic)
             attempt["account_action"] = effect.get("action", "unavailable")
@@ -389,8 +475,10 @@ def check_candidate(key, agent, account):
         if reset:
             attempt["provider_reset"] = reset[1]
         return attempt
-    except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
-        return {"eligible":False, "reason":type(exc).__name__}
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return {"eligible": False, "reason": "probe-timeout"}
+    except (OSError, ValueError) as exc:
+        return {"eligible": False, "reason": type(exc).__name__}
 
 
 def record_decision(result, task, trace):

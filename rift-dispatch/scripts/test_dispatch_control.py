@@ -343,3 +343,225 @@ class DecisionFileAndDelegationTests(unittest.TestCase):
 
 
 if __name__=="__main__":unittest.main()
+
+
+class CooldownTests(unittest.TestCase):
+    """TTL counts from probe completion; queue and timeout cool down >= 300s."""
+
+    STAMP = "a1b2c3d4e5f60718"
+
+    @staticmethod
+    def _clock(times):
+        remaining = iter(times)
+        return lambda: next(remaining)
+
+    def test_cached_check_ttl_counts_from_probe_completion(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": True, "model": "m"}
+        with tempfile.TemporaryDirectory() as tmp:
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, self._clock([100.0, 145.0]))
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 444)
+            self.assertEqual(len(calls), 1)
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 446)
+        self.assertEqual(len(calls), 2)
+
+    def test_queued_and_timed_out_probes_cool_down_at_least_300_seconds(self):
+        for reason in ("model-queued", "probe-timeout"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                def check():
+                    calls.append(1)
+                    return {"eligible": False, "reason": reason}
+                result = ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check,
+                                          self._clock([100.0, 145.0]))
+                self.assertEqual(result["cooldownSeconds"], 300)
+                ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 400)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 444).get("cached"))
+                ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 446)
+                self.assertEqual(len(calls), 2)
+
+    def test_transient_probe_errors_cool_down_briefly(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": False, "reason": "OSError"}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check,
+                                      self._clock([100.0, 145.0]))
+            self.assertEqual(result["cooldownSeconds"], 60)
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 200)
+            self.assertEqual(len(calls), 1)
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 206)
+        self.assertEqual(len(calls), 2)
+
+    def test_eligible_results_carry_no_failure_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = ctl.cached_check(Path(tmp), "codebuddy", None, "tag",
+                                      lambda: {"eligible": True, "model": "m"}, 100.0)
+        self.assertNotIn("cooldownSeconds", result)
+
+    def test_gift_queue_and_timeout_cool_down_at_least_300_seconds(self):
+        for reason in ("model-queued", "probe-timeout"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(ctl.gift_credits, "is_retired", return_value=False):
+                calls = []
+                def check():
+                    calls.append(1)
+                    return {"eligible": False, "reason": reason, "creditSource": "gift"}
+                result = ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check,
+                                         self._clock([100.0, 145.0]))
+                self.assertEqual(result["cooldownSeconds"], 300)
+                ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 400)
+                self.assertEqual(len(calls), 1)
+                ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 500)
+                self.assertEqual(len(calls), 2)
+
+    def test_gift_transient_errors_cool_down_briefly(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": False, "reason": "backoff", "creditSource": "gift"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False):
+            result = ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check,
+                                     self._clock([100.0, 145.0]))
+            self.assertEqual(result["cooldownSeconds"], 30)
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 170)
+            self.assertEqual(len(calls), 1)
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 176)
+        self.assertEqual(len(calls), 2)
+
+    def test_gift_honors_a_longer_server_reset(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": False, "reason": "account-quota",
+                    "provider_reset": "2026-12-20 00:00:00 UTC+8"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False):
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check,
+                            self._clock([100.0, 145.0]))
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 5000)
+            self.assertEqual(len(calls), 1)
+
+    def test_gift_probe_reasons_distinguish_queue_timeout_and_quota(self):
+        cases = [
+            (ProbeFailure("RESOURCE_LIMIT isQueued=true retryAfterSeconds=60"), "model-queued"),
+            (subprocess.TimeoutExpired("cli", 45), "probe-timeout"),
+            (ProbeFailure("HTTP 429 account quota exhausted"), "account-quota"),
+            (OSError("disk gone"), "OSError"),
+        ]
+        for exc, expected in cases:
+            with self.subTest(expected=expected), \
+                    patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                    patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                    patch.object(ctl.gift_credits, "observe") as observe, \
+                    patch.object(ctl, "answer", side_effect=exc):
+                result = ctl.gift_run_probe("qoder-glm")
+            self.assertEqual(result["reason"], expected)
+            self.assertFalse(result["eligible"])
+            # Only a provider diagnostic is observed; local timeouts and OS errors are not.
+            (self.assertEqual if isinstance(exc, ProbeFailure) else self.assertNotEqual)(
+                observe.call_count, 1)
+
+    def test_queue_is_never_a_gift_balance_exhaustion(self):
+        self.assertFalse(ctl.gift_credits.explicit_balance_exhaustion(
+            "RESOURCE_LIMIT isQueued=true retryAfterSeconds=60"))
+
+    def test_concurrent_cached_checks_probe_once(self):
+        import threading
+        calls = []
+        release = threading.Event()
+        def check():
+            calls.append(1)
+            release.wait(2)
+            return {"eligible": True, "model": "m"}
+        with tempfile.TemporaryDirectory() as tmp:
+            results = []
+            def run():
+                results.append(ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check))
+            threads = [threading.Thread(target=run) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            release.set()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(row["eligible"] for row in results))
+
+
+class QueueCooldownTests(unittest.TestCase):
+    """Queue cooldown honors retryAfterSeconds; not-queued errors stay short."""
+
+    STAMP = "a1b2c3d4e5f60718"
+
+    @staticmethod
+    def _clock(times):
+        remaining = iter(times)
+        return lambda: next(remaining)
+
+    def _queued_attempt(self, diagnostic):
+        with patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl.gift_credits, "observe"), \
+                patch.object(ctl, "answer", side_effect=ProbeFailure(diagnostic)):
+            return ctl.gift_run_probe("qoder-glm")
+
+    def test_queue_with_retry_after_cools_down_at_least_that_long(self):
+        attempt = self._queued_attempt('{"isQueued": true, "retryAfterSeconds": 450}')
+        self.assertEqual(attempt["reason"], "model-queued")
+        self.assertEqual(attempt["retry_after"], 450)
+        calls = []
+        def check():
+            calls.append(1)
+            return attempt
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False):
+            result = ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check,
+                                     self._clock([100.0, 145.0]))
+            self.assertEqual(result["cooldownSeconds"], 450)
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 594)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 594).get("cached"))
+            ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, check, 596)
+            self.assertEqual(len(calls), 2)
+
+    def test_free_queue_with_retry_after_cools_down_at_least_that_long(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": False, "reason": "model-queued", "retry_after": 450}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = ctl.cached_check(Path(tmp), "qoder-cn", "gfmodel", "tag", check,
+                                      self._clock([100.0, 145.0]))
+            self.assertEqual(result["cooldownSeconds"], 450)
+            ctl.cached_check(Path(tmp), "qoder-cn", "gfmodel", "tag", check, 594)
+            self.assertEqual(len(calls), 1)
+            ctl.cached_check(Path(tmp), "qoder-cn", "gfmodel", "tag", check, 596)
+        self.assertEqual(len(calls), 2)
+
+    def test_not_queued_server_error_only_short_cache(self):
+        attempt = self._queued_attempt('{"isQueued": false, "code": 500}')
+        self.assertEqual(attempt["reason"], "diagnose")
+        self.assertNotIn("retry_after", attempt)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False):
+            result = ctl.gift_cached(Path(tmp), "qoder-glm", self.STAMP, lambda: attempt,
+                                     self._clock([100.0, 145.0]))
+            self.assertEqual(result["cooldownSeconds"], 30)
+
+    def test_cached_hit_reports_remaining_seconds(self):
+        calls = []
+        def check():
+            calls.append(1)
+            return {"eligible": True, "model": "m"}
+        with tempfile.TemporaryDirectory() as tmp:
+            ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check,
+                             self._clock([100.0, 145.0]))
+            hit = ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 400)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(hit["cacheRemaining"], 45)

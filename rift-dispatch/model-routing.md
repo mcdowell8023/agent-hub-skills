@@ -26,6 +26,8 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 
 自动派单运行 `route`，只读检查运行 `catalog-check --list`。以机器目录 `freePool` 的顺序和当次回执为准。下面是 **2026-12-13 的 Hub 候选与任务对照**，供选型和以后维护使用。当前接入自动探活的通道是 CodeBuddy 与 Qoder；OpenCode 自带通道和 OpenRouter 仍属手动候选。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
 
+免费候选与已授权赠额的思考档自适应。`--thinking` 请求档在该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行（型号不支持思考参数或默认档无效）就省略思考参数。付费兜底严格保留请求档位，不自适应。显式型号、零计费验证、授权、任务例外与只读审查的原有规则不变。
+
 ### OpenRouter 候选
 
 表中为供应商固定 ID。在已配置的 OpenCode 精选提供商中，完整名称使用 `openrouter-verified/` 加该 ID。Hub 测试要求模型实际调用 `read` 并逐字返回随机文件内容。同一型号的 OpenRouter 直连请求另行核对 `usage.cost=0`。各耗时为单次 OpenCode 用例。以 Hub 网络评估；Mac 从本机派单时另核可用性。
@@ -137,8 +139,8 @@ Qoder ACP 同样按这个状态走：已退役时在拉起子进程之前就拒�
 ### 真实入口与并发
 
 - 真实入口是本节命令：`dispatch_control.py route --pool auto ...` 决定通道并落一份决策留证（`XDG_STATE_HOME/rift-dispatch/decisions/<年-月>/<decisionId>.json`，0600），`qoder-gift status/enable/exhaust/disable` 维护本机生命周期，`rsw list/use/status` 管账号槽。
-- 决策留证记下通道、provider、层级、赠额来源和免费探活轨迹，赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`。
-- 并发：赠额回执按启动槽与型号加锁复用，同一槽上的并发派单只发一次真实请求；生命周期写入用独占锁，槽标记互不覆盖；决策留证按次分文件，互不串写。
+- 决策留证记下通道、provider、层级、赠额来源和免费探活轨迹，赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`，付费兜底回执同样带轨迹（状态 `paid-fallback`）。轨迹逐候选记录实际思考档与来源（请求档 / 型号默认档 / 省略）、跳过原因码、缓存命中与冷却时长，只落安全原因码（如 `model-queued`、`probe-timeout`、`thinking-not-supported`），不写原始报错或敏感字段。
+- 免费与赠额回执按账号/启动槽与型号加锁复用，同一目标上的并发派单只发一次真实请求。复用 TTL 按探测完成时刻起算，明确排队或探活超时（45s）冷却至少 300 秒（`isQueued:false` 不算排队），队列冷却取服务端 `retryAfterSeconds` 与 300 秒的较大值，其他失败只短缓存。服务端给出更晚的 reset 时刻时以服务端为准，缓存命中回报剩余秒数（`cacheRemaining`）。回执只选自己型号，`eligible` 为真且 model 严格匹配，错型号不选。排队不当余额耗尽，账号切换按启动槽隔离，退役仍高于缓存。生命周期写入用独占锁，槽标记互不覆盖，决策留证按次分文件互不串写。
 
 ## 通道、权限与核对
 

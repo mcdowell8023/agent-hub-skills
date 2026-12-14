@@ -384,3 +384,166 @@ class Routes(unittest.TestCase):
             child_state({"provider": "codex/gpt-6-luna"}, {"PendingPermissions": []}),
             {"action": "invalid-decision", "reason": "decision-missing-settings"},
         )
+
+
+QODER_MODES = "Default, Bypass Permissions"
+
+
+def thinking_catalog(policy, host_rows):
+    """Offline stand-in whose model rows carry live thinking levels."""
+    def command(args):
+        if "--cwd" in args:
+            return policy
+        if "ls" in args:
+            return [{"provider": host, "status": "available",
+                     "modes": {"qoderclicn": QODER_MODES,
+                               "codex": "Default Permissions, Auto-review"}.get(
+                         host, "Always Ask, Accept Edits, Auto")}
+                    for host in host_rows]
+        return host_rows.get(args[-2], [])
+    return command
+
+
+def free_rows(levels, default="high"):
+    row = {"id": "hy4flash-free", "thinkingOptionIds": levels, "description": "0x Credit"}
+    if levels and default:
+        row["defaultThinkingOptionId"] = default
+    return [row]
+
+
+class ThinkingAdaptationTests(unittest.TestCase):
+    """Free and gift candidates adapt the requested thinking level; paid keeps it."""
+
+    def route_free(self, policy, host_rows, argv, probe, record=None, active=False, gift_probe=None):
+        with patch("workflow_route.json_command",
+                   side_effect=thinking_catalog(policy, host_rows)), \
+                patch("workflow_route.gift_active", return_value=active), \
+                patch("workflow_route.gift_retired", return_value=False):
+            return route(argv, probe, record=record, gift_probe=gift_probe)
+
+    def test_explicit_thinking_falls_back_to_free_model_default(self):
+        calls = []
+        probe = lambda agent, mid: calls.append(mid) or {"eligible": True, "model": mid}
+        result = self.route_free({"rule": None}, {"codebuddy-code": free_rows(["high"])},
+                                 ["--cwd", "/tmp/example", "--task", "read", "--pool", "free",
+                                  "--thinking", "medium"], probe)
+        self.assertEqual(result["provider"], "codebuddy-code/hy4flash-free")
+        self.assertEqual(result["settings"]["thinkingOptionId"], "high")
+        self.assertEqual(calls, ["hy4flash-free"])
+
+    def test_free_thinking_omitted_when_model_default_is_invalid(self):
+        probe = lambda *a: {"eligible": True, "model": a[1]}
+        for levels, default in (([], None), (["high", "enabled"], "low")):
+            with self.subTest(levels=levels, default=default):
+                result = self.route_free({"rule": None},
+                                         {"codebuddy-code": free_rows(levels, default)},
+                                         ["--cwd", "/tmp/example", "--task", "read",
+                                          "--pool", "free", "--thinking", "medium"], probe)
+                self.assertEqual(result["action"], "create-child")
+                self.assertNotIn("thinkingOptionId", result["settings"])
+
+    def test_gift_thinking_follows_supported_level(self):
+        rows = [{"id": "gfmodel", "thinkingOptionIds": ["high"], "defaultThinkingOptionId": "high"}]
+        gift = lambda agent, mid: {"eligible": True, "model": mid}
+        result = self.route_free(WB, {"qoderclicn": rows},
+                                 ["--cwd", "~/wb", "--task", "read", "--thinking", "medium"],
+                                 lambda *a: self.fail("free probe not expected"),
+                                 active=True, gift_probe=gift)
+        self.assertEqual(result["provider"], "qoderclicn/gfmodel")
+        self.assertEqual(result["creditSource"], "gift")
+        self.assertEqual(result["settings"]["thinkingOptionId"], "high")
+
+    def test_paid_fallback_keeps_requested_thinking(self):
+        rows = [{"id": "gpt-6-luna", "thinkingOptionIds": ["low", "high"]}]
+        result = self.route_free(WB, {"codex": rows},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi",
+                                  "--thinking", "medium"], lambda *a: {"eligible": False})
+        self.assertEqual(result["action"], "unavailable")
+
+    def test_trace_records_free_attempts_before_paid_fallback(self):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-1214b"
+        def probe(agent, mid):
+            return {"eligible": False, "reason": "model-queued", "cooldownSeconds": 300}
+        rows = free_rows(["high"]) + [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]
+        result = self.route_free(WB, {"codebuddy-code": rows, "codex": rows[1:]},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                                 probe, record=record)
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
+        trace = seen["trace"]
+        self.assertEqual(trace["status"], "paid-fallback")
+        entry = next(c for c in trace["candidates"]
+                     if c.get("model") == "codebuddy-code/hy4flash-free")
+        self.assertEqual(entry["stage"], "free")
+        self.assertFalse(entry["eligible"])
+        self.assertEqual(entry["reason"], "model-queued")
+        self.assertEqual(entry["cooldownSeconds"], 300)
+        self.assertFalse(entry["cached"])
+        self.assertEqual(entry["thinking"], "high")
+        self.assertEqual(entry["thinkingSource"], "model-default")
+
+    def test_trace_records_selected_free_candidate_and_cache(self):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-1214c"
+        def probe(agent, mid):
+            return {"eligible": True, "model": mid, "cached": True}
+        result = self.route_free({"rule": None}, {"codebuddy-code": free_rows(["high"])},
+                                 ["--cwd", "/tmp/example", "--task", "read", "--pool", "free",
+                                  "--thinking", "medium"], probe, record=record)
+        self.assertEqual(result["provider"], "codebuddy-code/hy4flash-free")
+        trace = seen["trace"]
+        self.assertEqual(trace["status"], "selected")
+        entry = next(c for c in trace["candidates"]
+                     if c.get("model") == "codebuddy-code/hy4flash-free")
+        self.assertTrue(entry["eligible"])
+        self.assertTrue(entry["cached"])
+        self.assertEqual(entry["thinking"], "high")
+        self.assertEqual(entry["thinkingSource"], "model-default")
+
+    def test_trace_records_skipped_candidates_with_reason_codes(self):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-1214d"
+        rows = [{"id": "other", "description": "0x Credit"}]
+        result = self.route_free(WB, {"codebuddy-code": rows,
+                                      "codex": [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                                 lambda *a: self.fail("probe not expected"), record=record)
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
+        entry = next(c for c in seen["trace"]["candidates"]
+                     if c.get("model") == "codebuddy-code/hy4flash-free")
+        self.assertEqual(entry["skipped"], "model-not-listed")
+        self.assertEqual(seen["trace"]["status"], "paid-fallback")
+
+
+class ReceiptMatchTests(unittest.TestCase):
+    """A receipt only selects its own model: eligible is True and model matches."""
+
+    def route_free(self, policy, host_rows, argv, probe, record=None, active=False, gift_probe=None):
+        with patch("workflow_route.json_command",
+                   side_effect=thinking_catalog(policy, host_rows)), \
+                patch("workflow_route.gift_active", return_value=active), \
+                patch("workflow_route.gift_retired", return_value=False):
+            return route(argv, probe, record=record, gift_probe=gift_probe)
+
+    def test_free_rejects_a_receipt_for_a_different_model(self):
+        result = self.route_free({"rule": None}, {"codebuddy-code": free_rows(["high"])},
+                                 ["--cwd", "/tmp/example", "--task", "read", "--pool", "free"],
+                                 lambda *a: {"eligible": True, "model": "other-model"})
+        self.assertEqual(result, {"action": "unavailable", "reason": "no-eligible-free-model"})
+
+    def test_gift_rejects_a_receipt_for_a_different_model(self):
+        rows = [{"id": "gfmodel", "thinkingOptionIds": ["high"], "defaultThinkingOptionId": "high"}]
+        result = self.route_free(WB, {"qoderclicn": rows,
+                                      "codex": [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                                 lambda *a: self.fail("free probe not expected"),
+                                 active=True,
+                                 gift_probe=lambda *a: {"eligible": True, "model": "other"})
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
+        self.assertNotEqual(result.get("creditSource"), "gift")

@@ -155,7 +155,8 @@ def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=N
     return {"specs": [CATALOG.spec(key)], "tier": None, "scope": "workspace"}
 
 
-def prepare(specs, providers, models, effort, explicit_effort=False, inspect_only=False):
+def prepare(specs, providers, models, effort, explicit_effort=False, inspect_only=False,
+            flex_thinking=False):
     skipped = []
     for spec in specs:
         provider, model = spec.split("/", 1)
@@ -171,16 +172,19 @@ def prepare(specs, providers, models, effort, explicit_effort=False, inspect_onl
                 skipped.append([host, model, "model-not-listed"])
                 continue
             settings = {}
+            source = "omitted"
             levels = actual.get("thinkingOptionIds") or []
             if effort in levels:
                 settings["thinkingOptionId"] = effort
-            elif explicit_effort:
+                source = "requested"
+            elif explicit_effort and not flex_thinking:
                 skipped.append([host, model, "thinking-not-supported"])
                 continue
             elif levels:
                 default = actual.get("defaultThinkingOptionId")
                 if default in levels:
                     settings["thinkingOptionId"] = default
+                    source = "model-default"
             if config["modes"]:
                 available = {s.strip() for s in (info.get("modes") or "").split(",")}
                 choices = list(config["modes"])
@@ -191,8 +195,11 @@ def prepare(specs, providers, models, effort, explicit_effort=False, inspect_onl
                     skipped.append([host, model, "compatible-mode-not-listed"])
                     continue
                 settings["modeId"] = mode
-            return {"action":"create-child", "provider":host + "/" + model, "settings":settings,
+            plan = {"action":"create-child", "provider":host + "/" + model, "settings":settings,
                     "background":False, "notifyOnFinish":True, "skipped":skipped}
+            if flex_thinking:
+                plan["thinkingSource"] = source
+            return plan
     return {"action":"unavailable", "reason":"no-compatible-provider-model-or-mode", "skipped":skipped}
 
 
@@ -337,6 +344,27 @@ def route(argv, free_probe, record=None, gift_probe=None):
         except (subprocess.SubprocessError, OSError, ValueError):
             return {}
     cache = {}
+    def note_plan(stage, plan):
+        # Safe reason codes only: no raw diagnostics or sensitive fields land in the trace.
+        for host, mid, reason in plan.get("skipped", []):
+            trace.setdefault("candidates", []).append(
+                {"stage": stage, "model": host + "/" + mid, "skipped": reason})
+        return plan["action"] == "create-child"
+
+    def note_receipt(stage, plan, receipt):
+        entry = {"stage": stage, "model": plan["provider"],
+                 "thinking": plan["settings"].get("thinkingOptionId"),
+                 "thinkingSource": plan.get("thinkingSource"),
+                 "eligible": receipt.get("eligible") is True,
+                 "cached": bool(receipt.get("cached"))}
+        if not entry["eligible"] and receipt.get("reason"):
+            entry["reason"] = receipt["reason"]
+        if receipt.get("cooldownSeconds") is not None:
+            entry["cooldownSeconds"] = receipt["cooldownSeconds"]
+        if receipt.get("cacheRemaining") is not None:
+            entry["cacheRemaining"] = receipt["cacheRemaining"]
+        trace.setdefault("candidates", []).append(entry)
+        return entry["eligible"]
     def models(prv):
         if prv not in cache:
             try:
@@ -371,8 +399,8 @@ def route(argv, free_probe, record=None, gift_probe=None):
             if not explicit_free and args.task in entry.get("exceptTasks", []):
                 continue
             plan = prepare([CATALOG.spec(ref)], providers(), models, args.thinking or CATALOG.tasks[args.task]["thinking"],
-                           bool(args.thinking), args.task == "review")
-            if plan["action"] != "create-child":
+                           bool(args.thinking), args.task == "review", flex_thinking=True)
+            if not note_plan("free", plan):
                 continue
             host, mid = plan["provider"].split("/", 1)
             probe = CATALOG.providers[provider]["probe"]
@@ -382,7 +410,7 @@ def route(argv, free_probe, record=None, gift_probe=None):
                 continue
             trace["probes"] += 1
             receipt = free_probe(probe["agent"], mid)
-            if receipt.get("eligible") is True and receipt.get("model") == mid:
+            if note_receipt("free", plan, receipt) and receipt.get("model") == mid:
                 plan.update(scope="workspace" if policy.get("rule") else "personal", tier=0)
                 if receipt.get("modelIdentity"):
                     trace["modelIdentity"] = receipt["modelIdentity"]
@@ -404,12 +432,12 @@ def route(argv, free_probe, record=None, gift_probe=None):
             gift_row = CATALOG.models[gift_key]
             effort = args.thinking or CATALOG.tasks[args.task]["thinking"]
             gift_plan = prepare([CATALOG.spec(gift_key)], providers(), models, effort,
-                                bool(args.thinking), args.task == "review")
-            if gift_plan["action"] == "create-child":
+                                bool(args.thinking), args.task == "review", flex_thinking=True)
+            if note_plan("gift", gift_plan):
                 gift_provider = gift_row["provider"]
                 probe = CATALOG.providers[gift_provider]["probe"]
                 receipt = (gift_probe or free_probe)(probe["agent"], gift_row["id"])
-                if receipt.get("eligible") is True and receipt.get("model") == gift_row["id"]:
+                if note_receipt("gift", gift_plan, receipt) and receipt.get("model") == gift_row["id"]:
                     gift_plan.update(scope="workspace" if policy.get("rule") else "personal",
                                      tier=0, creditSource="gift", giftPool=True)
                     trace.update(status="gift-selected", creditSource="gift")
@@ -419,6 +447,9 @@ def route(argv, free_probe, record=None, gift_probe=None):
     if args.pool == "free" or explicit_free:
         result = {"action":"unavailable","reason":"no-eligible-free-model"}
         return dict(result, creditSource="gift") if explicit_gift else result
+    if allowed_free:
+        # The receipt of a paid fallback still carries the free and gift attempts.
+        trace["status"] = "paid-fallback"
     return finish(resolve(policy, args.task, providers, models, tier=args.tier, thinking=args.thinking,
                    only=args.model, parent_provider=args.parent_provider or detect_parent(),
                    authorize_provider=args.authorize_provider, work_item=args.work_item, cwd=args.cwd))

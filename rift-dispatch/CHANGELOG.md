@@ -1,5 +1,13 @@
 # Rift Dispatch — 变更记录
 
+## 2026-12-14｜免费与赠额思考档自适应，排队与超时冷却
+
+- `--thinking` 请求档只在免费候选与已授权赠额中自适应。该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行就省略思考参数。修复 hy4flash-free（支持 high 与 enabled，默认 high）被 `--thinking medium` 绝对过滤、连探活都不发的问题。档位取实时目录，不硬编码厂商 ID。
+- 付费兜底严格保留请求档位，不支持即不可用。显式型号、零计费验证、授权、任务例外与只读审查规则不变。
+- 免费 `cached_check` 与赠额 `gift_cached` 复用 TTL 按探测完成时刻起算，锁内并发只探一次。明确排队（`model-queued`）与探活超时（45s，`probe-timeout`）冷却至少 300 秒，队列取服务端 `retryAfterSeconds` 与 300 秒的较大值，`isQueued:false` 不算排队。其他失败短缓存（免费 60s、赠额 30s），缓存命中带 `cacheRemaining`，服务端 `provider_reset` 更晚时以服务端为准。排队不当余额耗尽，账号按启动槽隔离，退役高于缓存。
+- 免费、赠额回执都要求 `eligible is True` 且 model 严格匹配，错型号拒绝。
+- 决策留证逐候选记实际思考档与来源、跳过原因码、缓存与冷却时长，付费兜底回执状态 `paid-fallback` 同样带轨迹，只落安全原因码。口径见 [选模与维护](model-routing.md)。
+
 ## 2026-12-13｜赠额启用可只授权当前账号
 
 - `qoder-gift enable --current-slot-only` 只冻结运行时当前生效、且有稳定身份的那个 rsw 账号，其余已登记槽不进授权范围；不带该选项时保持原来的全体登记模式，行为不变。
