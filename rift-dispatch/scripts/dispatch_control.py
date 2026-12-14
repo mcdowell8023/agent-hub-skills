@@ -35,8 +35,8 @@ def options(relation, task, thinking):
     return {"notifyOnFinish": relation == "child", "settings": settings, "previewOnly": True}
 
 
-def follow_existing(root, caller, target, remote):
-    if remote or not caller or caller == target:
+def follow_existing(root, caller, target, remote, delegate=False):
+    if not delegate or remote or not caller or caller == target:
         return False
     try:
         if str(UUID(target)) != target or str(UUID(caller)) != caller:
@@ -401,7 +401,11 @@ def record_decision(result, task, trace):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     row = {"decisionId": identifier, "at": now.isoformat(), "catalogVersion": CATALOG.data["version"],
            "catalogFingerprint": CATALOG.fingerprint, "task": task, "scope": result.get("scope", "no-wallet"),
-           "channel": result["action"], "provider": result.get("provider"), "tier": result.get("tier"), "free": trace}
+           "action": result["action"], "channel": result["action"],
+           "provider": result.get("provider"), "settings": result.get("settings") or {},
+           "tier": result.get("tier"), "free": trace}
+    if result.get("labels"):
+        row["labels"] = result["labels"]
     if result.get("fallbackReason"):
         row["fallbackReason"] = result["fallbackReason"]
     if result.get("creditSource"):
@@ -448,6 +452,8 @@ def main():
     existing = sub.add_parser("existing", help="Prepare completion subscriptions for a follow-up")
     existing.add_argument("--target", required=True)
     existing.add_argument("--remote", action="store_true")
+    existing.add_argument("--delegate", action="store_true",
+                          help="Explicit parent-to-child delegation intent; without it no subject is subscribed")
     args = parser.parse_args()
     if args.action == "plan":
         result = options(args.relation, args.task, args.thinking)
@@ -455,7 +461,8 @@ def main():
         result = {"action": recovery(sys.stdin.read(65536))}
     elif args.action == "existing":
         root = Path(os.environ.get("PASEO_HOME", str(Path.home()/".paseo")))
-        result = {"agentId":args.target,"notifyOnFinish":follow_existing(root,os.getenv("PASEO_AGENT_ID"),args.target,args.remote)}
+        result = {"agentId":args.target,"notifyOnFinish":follow_existing(
+            root, os.getenv("PASEO_AGENT_ID"), args.target, args.remote, args.delegate)}
     else:
         checks = {}
         result = {"eligible": False, "reason": "no-eligible-candidate"}

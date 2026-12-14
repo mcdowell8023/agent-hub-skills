@@ -44,10 +44,11 @@ class DispatchTests(unittest.TestCase):
             agent.write_text(json.dumps({"id":b,"labels":{}}))
             self.assertFalse(ctl.follow_existing(root,a,b,False))
             agent.write_text(json.dumps({"id":b,"labels":{"paseo.parent-agent-id":a}}))
-            self.assertTrue(ctl.follow_existing(root,a,b,False))
-            self.assertFalse(ctl.follow_existing(root,a,b,True))
+            self.assertFalse(ctl.follow_existing(root,a,b,False))              # explicit intent required
+            self.assertTrue(ctl.follow_existing(root,a,b,False,True))
+            self.assertFalse(ctl.follow_existing(root,a,b,True,True))
             (root/"finish-subscriptions.json").write_text(json.dumps([{"childAgentId":a,"callerAgentId":b}]))
-            self.assertFalse(ctl.follow_existing(root,a,b,False))
+            self.assertFalse(ctl.follow_existing(root,a,b,False,True))
 
     def test_free_catalog_requires_current_explicit_zero(self):
         def row(mid, desc):
@@ -281,6 +282,64 @@ class GiftAdmissionTests(unittest.TestCase):
                 thread.join()
         self.assertEqual(len(calls), 1)
         self.assertTrue(all(row["eligible"] for row in results))
+
+
+class DecisionFileAndDelegationTests(unittest.TestCase):
+    """A landed decision must be checkable directly; follow-up needs explicit intent."""
+
+    A = "11111111-1111-4111-8111-111111111111"
+    B = "22222222-2222-4222-8222-222222222222"
+
+    def test_landed_decision_has_action_settings_and_is_directly_checkable(self):
+        result = {"action": "create-child", "provider": "codex/gpt-6-luna",
+                  "settings": {"modeId": "full-access", "thinkingOptionId": "medium"},
+                  "tier": None, "scope": "workspace", "labels": {"rift.decision": "placeholder"}}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            did = ctl.record_decision(result, "read", {"status": "selected", "probes": 0})
+            files = list((Path(tmp) / "rift-dispatch" / "decisions").glob("*/*.json"))
+            self.assertEqual(len(files), 1)
+            row = json.loads(files[0].read_text())
+        self.assertEqual(row["decisionId"], did)
+        self.assertEqual(row["action"], "create-child")
+        self.assertEqual(row["channel"], "create-child")
+        self.assertEqual(row["provider"], "codex/gpt-6-luna")
+        self.assertEqual(row["settings"], result["settings"])
+        self.assertEqual(row["labels"], result["labels"])
+        from workflow_route import child_state
+        state = child_state(row, {"Status": "running", "PendingPermissions": [],
+                                  "Provider": "codex", "Model": "gpt-6-luna",
+                                  "Mode": "full-access", "Thinking": "medium"})
+        self.assertEqual(state["action"], "running")
+
+    def test_existing_requires_explicit_parent_delegation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "agents" / "workspace"
+            folder.mkdir(parents=True)
+            (folder / (self.A + ".json")).write_text(json.dumps({"id": self.A, "labels": {}}))
+            (folder / (self.B + ".json")).write_text(
+                json.dumps({"id": self.B, "labels": {"paseo.parent-agent-id": self.A}}))
+            self.assertFalse(ctl.follow_existing(root, self.A, self.B, False))        # default false
+            self.assertTrue(ctl.follow_existing(root, self.A, self.B, False, True))   # explicit parent->child
+            self.assertFalse(ctl.follow_existing(root, self.B, self.A, False, True))  # reverse false
+            self.assertFalse(ctl.follow_existing(root, self.A, self.B, True, True))   # cross-machine false
+            (root / "finish-subscriptions.json").write_text(
+                json.dumps([{"callerAgentId": self.A, "childAgentId": self.B}]))
+            self.assertFalse(ctl.follow_existing(root, self.A, self.B, False, True))  # in-flight false
+
+    def test_existing_cli_flag_wires_delegation_intent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "agents" / "workspace"
+            folder.mkdir(parents=True)
+            (folder / (self.B + ".json")).write_text(
+                json.dumps({"id": self.B, "labels": {"paseo.parent-agent-id": self.A}}))
+            env = dict(os.environ, PASEO_AGENT_ID=self.A, PASEO_HOME=temp)
+            cmd = [sys.executable, str(Path(ctl.__file__)), "existing", "--target", self.B]
+            plain = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            self.assertFalse(json.loads(plain.stdout)["notifyOnFinish"])
+            explicit = subprocess.run(cmd + ["--delegate"], capture_output=True, text=True, env=env)
+            self.assertTrue(json.loads(explicit.stdout)["notifyOnFinish"])
 
 
 if __name__=="__main__":unittest.main()

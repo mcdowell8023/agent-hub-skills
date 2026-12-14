@@ -142,7 +142,46 @@ Qoder ACP 同样按这个状态走：已退役时在拉起子进程之前就拒�
 
 ## 通道、权限与核对
 
-路由成功后，主会话保存 `decisionId`，使用返回的通道发单并记录实际子任务 ID。原生同族开发、独立审查和跨宿主派发共用这一先决顺序。审查检查独立性和冻结版本；Paseo 子会话用 `check-child` 回读归属及权限；原生子任务用父宿主回读。派发器能为从此入口作出的选择留证，宿主的底层原生工具仍可被直接调用，核对时把缺少事前回执的派发单独列出。
+路由成功后，主会话保存 `decisionId`，使用返回的通道发单并记录实际子任务 ID。原生同族开发、独立审查和跨宿主派发共用这一先决顺序。审查始终走 `--task review` 的 Paseo `create-child`，检查独立性和冻结版本，不复用原生通道；Paseo 子会话用 `check-child` 回读归属及权限，原生子任务用父宿主回读。派发器能为从此入口作出的选择留证，宿主的底层原生工具仍可被直接调用，核对时把缺少事前回执的派发单独列出。
+
+完成订阅只用于需要等结果的父子续派：`existing --target <完整 UUID> --delegate`，且必须同机、核实父子关系、尚未订阅才开启；跨机（`--remote`）不自动订阅，平级、向上（子向父）回报和旧运行时回报一律关闭完成通知。旧会话没有 `rift_send_agent_prompt` 时，回报走宿主现成方式，并显式关闭回报用的完成订阅，不能默认留着等通知。
+
+## 结果登记（调度侧接口）
+
+调度侧约定一个本地统计脚本，命令行形态如下；这里只给约定和可复用例子，不代表客户端已改：
+
+```bash
+python3 ~/.local/lib/rift-usage/current/dispatch_stats.py record-outcome \
+  --decision-id <DECISION_ID> \
+  --task <同一交付内稳定非敏感任务代号> \
+  --agent-id <child> \
+  --status pending|success|failed \
+  --started-at <ISO> --ended-at <ISO> \
+  [--tokens <N> 或 --thread-id <CodexThreadID>]
+```
+
+- `--task` 是同一交付内固定复用的非敏感代号，用来把多次记录归到同一件事；不写真实提示、客户名、邮箱、号码或其他 PII。代号示例：`usage-guard-1214`。
+- `--tokens` 用于能读到用量的通道；Codex 原生子任务改用 `--thread-id` 对应线程，二选一，不把两者当同一字段。
+- 创建时把 `route` 回执里的 `labels['rift.decision']` 随子会话创建一起保留，先记 `pending`：
+
+```bash
+python3 ~/.local/lib/rift-usage/current/dispatch_stats.py record-outcome \
+  --decision-id "$DECISION_ID" --task "usage-guard-1214" \
+  --agent-id "$CHILD_ID" --status pending \
+  --started-at "2026-12-14T09:00:00+08:00"
+```
+
+- 子会话验收时再记最终结果；没验完保持 `pending`，失败记 `failed`，**未验收不要记 `success`**：
+
+```bash
+python3 ~/.local/lib/rift-usage/current/dispatch_stats.py record-outcome \
+  --decision-id "$DECISION_ID" --task "usage-guard-1214" \
+  --agent-id "$CHILD_ID" --status success \
+  --started-at "2026-12-14T09:00:00+08:00" --ended-at "2026-12-14T10:15:00+08:00" \
+  --tokens 12800
+```
+
+`record-outcome` 只做结果登记，不改免费池、赠额、付费兜底、权限模式或独立审查的判定；这些仍按上文各自入口执行。落盘决定含 `action` 与 `settings`，`check-child` 可直接读；旧决定缺字段时返回 `invalid-decision` 及原因码，不判为通过。
 
 ## 历史
 

@@ -235,6 +235,14 @@ def resolve(policy, task, providers, models, *, tier=None, thinking=None, only=N
 
 
 def child_state(decision, row, parent=None):
+    if not isinstance(decision, dict):
+        return {"action": "invalid-decision", "reason": "decision-not-an-object"}
+    settings = decision.get("settings")
+    if not isinstance(settings, dict):
+        return {"action": "invalid-decision", "reason": "decision-missing-settings"}
+    provider = decision.get("provider")
+    if not isinstance(provider, str) or "/" not in provider:
+        return {"action": "invalid-decision", "reason": "decision-missing-provider"}
     if parent and parent != row.get("ParentAgentId"):
         return {"action":"wrong-owner"}
     pending = row.get("PendingPermissions")
@@ -244,8 +252,7 @@ def child_state(decision, row, parent=None):
         requests = [{key: item[key] for key in ("id", "tool") if key in item}
                     for item in pending if isinstance(item,dict)]
         return {"action":"permission-pending","count":len(pending),"requests":requests}
-    provider, model = decision["provider"].split("/", 1)
-    settings = decision["settings"]
+    provider, model = provider.split("/", 1)
     expected = {"Provider":provider,"Model":model}
     if settings.get("modeId"):
         expected["Mode"] = settings["modeId"]
@@ -265,7 +272,7 @@ def check_child(argv):
     ap.add_argument("--wait", default=0, type=int, choices=range(0,3601), metavar="SECONDS")
     args = ap.parse_args(argv)
     plan = json.loads(args.decision.read_bytes())
-    if plan.get("action") == "native-subagent":
+    if (plan.get("action") or plan.get("channel")) == "native-subagent":
         return {"action":"blocked","reason":"observe-native-child-with-host-tool"}
     deadline = time.monotonic() + args.wait
     while True:
@@ -297,7 +304,11 @@ def route(argv, free_probe, record=None, gift_probe=None):
 
     def finish(result):
         if record and result["action"] in {"native-subagent", "create-child", "run-script"}:
-            result["decisionId"] = record(result, args.task, trace)
+            decision_id = record(result, args.task, trace)
+            result["decisionId"] = decision_id
+            if result["action"] == "create-child":
+                result["background"] = False
+                result.setdefault("labels", {})["rift.decision"] = decision_id
         return result
 
     if args.task == "script":

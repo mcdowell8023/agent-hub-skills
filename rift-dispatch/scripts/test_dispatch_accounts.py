@@ -30,8 +30,23 @@ class AccountTests(unittest.TestCase):
             seen.append(args)
             if args[0]=="status":return {"agents":[status("b" if len(seen)>2 else "a")]}
             return {"ok":True}
-        self.assertEqual(handle("qoder-cn","HTTP 429 account quota exhausted",True,fake,stamp("qoder-cn","a"))["action"],"switched")
+        # The generic switch path must not depend on the host's gift lifecycle state.
+        with patch("dispatch_accounts.gift_credits.is_enabled", return_value=False):
+            self.assertEqual(handle("qoder-cn","HTTP 429 account quota exhausted",True,fake,stamp("qoder-cn","a"))["action"],"switched")
         self.assertEqual(seen[1],("use","qoder-cn","b","--json"))
+
+    def test_gift_active_host_state_reproduces_no_available_slot(self):
+        """Synthetic active gift state reproduces the polluted generic switch."""
+        seen=[]
+        def fake(*args):
+            seen.append(args)
+            if args[0]=="status":return {"agents":[status("b" if len(seen)>2 else "a")]}
+            return {"ok":True}
+        with patch("dispatch_accounts.gift_credits.is_enabled", return_value=True), \
+                patch("dispatch_accounts.gift_credits.available_slots", return_value=[]):
+            self.assertEqual(handle("qoder-cn","HTTP 429 account quota exhausted",True,fake,
+                                    stamp("qoder-cn","a"))["action"],"no-available-slot")
+        self.assertEqual([args for args in seen if args[0]=="use"],[])
 
     def test_deferred_or_ineffective_switch_is_not_success(self):
         def fake(*args):

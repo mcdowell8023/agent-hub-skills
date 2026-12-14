@@ -351,3 +351,36 @@ class Routes(unittest.TestCase):
         self.assertEqual(child_state(plan,dict(row, PendingPermissions=[{"id":"request","tool":"Shell","command":"private"}]),"parent"),
                          {"action":"permission-pending","count":1,"requests":[{"id":"request","tool":"Shell"}]})
         self.assertEqual(child_state(plan,dict(row, ParentAgentId="other"),"parent")["action"],"wrong-owner")
+
+    def test_route_create_child_carries_decision_label_and_stays_foreground(self):
+        seen = []
+        def record(result, task, trace):
+            seen.append((result["action"], task))
+            return "decision-1214"
+        def catalog(args):
+            if "--cwd" in args:
+                return WB
+            if "ls" in args:
+                return [{"provider": "codex", **PROVIDERS["codex"]}]
+            return [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]
+        argv = ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"]
+        with patch("workflow_route.json_command", side_effect=catalog), \
+                patch("workflow_route.gift_active", return_value=False), \
+                patch("workflow_route.gift_retired", return_value=False):
+            result = route(argv, lambda *a: {"eligible": False}, record=record)
+        self.assertEqual(result["action"], "create-child")
+        self.assertFalse(result["background"])
+        self.assertEqual(result["decisionId"], "decision-1214")
+        self.assertEqual(result["labels"]["rift.decision"], "decision-1214")
+        self.assertEqual(seen, [("create-child", "read")])
+
+    def test_legacy_decision_without_settings_is_not_a_false_pass(self):
+        legacy = {"channel": "create-child", "provider": "codex/gpt-6-luna"}
+        self.assertEqual(
+            child_state(legacy, {"Status": "running", "PendingPermissions": []}),
+            {"action": "invalid-decision", "reason": "decision-missing-settings"},
+        )
+        self.assertEqual(
+            child_state({"provider": "codex/gpt-6-luna"}, {"PendingPermissions": []}),
+            {"action": "invalid-decision", "reason": "decision-missing-settings"},
+        )
