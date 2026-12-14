@@ -18,6 +18,7 @@ from pathlib import Path
 from billing import is_zero as zero
 from dispatch_catalog import catalog_check
 import gift_credits
+import quota_recovery
 
 if __name__ == "__main__" and sys.argv[1:2] == ["catalog-check"]:
     sys.exit(catalog_check(sys.argv[2:]))
@@ -173,16 +174,59 @@ def probe_result(data, adapter, nonce, names):
     return receipt(data, adapter, nonce, names)[0]
 
 
+QUEUE_OR_WAIT = re.compile(r"RESOURCE_LIMIT|isQueued[\"']?\s*[:=]\s*true|retryAfterSeconds", re.I)
+SHARED_LIMIT = re.compile(
+    r"retry[-_ ]after|organization|workspace|service[- ]wide|per[- ]ip|concurren|shared|rate[_ -]?limit|"
+    r"并发|组织|全局|服务限流|公共|共享", re.I)
+AUTH_FAILURE = re.compile(
+    r"\b401\b|\b403\b|unauthori[sz]ed|invalid\s+token|authentication|forbidden|鉴权|未授权|登录失效", re.I)
+NEGATED_QUOTA = re.compile(
+    r"\bnot\b|未|没(?:有)?|never|no\s+longer|isn't|aren't|doesn't|didn't|without", re.I)
+ACP_CODE_6004 = re.compile(r"[\"']code[\"']\s*:\s*[\"']?6004[\"']?(?!\d)", re.I)
+ACP_QUOTA_CATEGORY = re.compile(r"category[\"']?\s*[:=]\s*[\"']?quota\b", re.I)
+FAKE_429_FIELD = re.compile(r"[\"']requestId[\"']\s*[:=]\s*[\"']?\d+[\"']?", re.I)
+USER_EXHAUSTION = re.compile(
+    r"(?:您|你|your|account|user|个人|账号|账户)[^。;\n]{0,20}"
+    r"(?:使用量|用量|quota|额度)[^。;\n]{0,20}"
+    r"(?:超出|超过|耗尽|用尽|exceed|exhaust)", re.I)
+CODEBUDDY_USER_LIMIT = USER_EXHAUSTION
+
+
 def recovery(message):
-    if re.search(r"RESOURCE_LIMIT|isQueued[\"']?\s*[:=]\s*true|retryAfterSeconds", message, re.I):
+    if QUEUE_OR_WAIT.search(message):
         return "backoff"
     if not re.search(r"\b429\b|rate[_ -]?limit|quota[_ -]?(?:exceeded|exhausted)|额度耗尽", message, re.I):
         return "diagnose"
-    if re.search(r"retry[-_ ]after|organization|workspace|service[- ]wide|per[- ]ip|concurren|并发|组织|全局|服务限流", message, re.I):
+    if SHARED_LIMIT.search(message):
         return "backoff"
     if re.search(r"(?:account|user|个人|账号).{0,24}(?:quota|额度).{0,16}(?:exceed|exhaust|limit|用尽|耗尽)", message, re.I):
         return "account-quota"
     return "backoff"
+
+
+def codebuddy_recovery(message):
+    """Classify a CodeBuddy diagnostic; only explicit user-quota evidence switches.
+
+    A real 429 with the user's own usage exhausted, or a structured 429 with a
+    code field of 6004 and a quota category, may switch. Authentication
+    failures, negations, shared or rate-limited windows, queues, retry-after
+    hints, plain 429s, a bare 6004 and an unattributed quota never switch.
+    Other providers keep using recovery().
+    """
+    message = FAKE_429_FIELD.sub(" ", message)
+    if (AUTH_FAILURE.search(message) or QUEUE_OR_WAIT.search(message)
+            or SHARED_LIMIT.search(message) or NEGATED_QUOTA.search(message)):
+        return "backoff"
+    real_429 = bool(re.search(r"\b429\b", message))
+    if real_429 and ACP_CODE_6004.search(message) and ACP_QUOTA_CATEGORY.search(message):
+        return "account-quota"
+    if real_429 and CODEBUDDY_USER_LIMIT.search(message):
+        return "account-quota"
+    # The generic classifier still accepts a bare "quota limit"; require real exhaustion.
+    fallback = recovery(message)
+    if fallback == "account-quota" and not USER_EXHAUSTION.search(message):
+        return "backoff"
+    return fallback
 
 
 QUEUE_MARK = re.compile(r"isQueued[\"']?\s*[:=]\s*true|RESOURCE_LIMIT", re.I)
@@ -460,17 +504,27 @@ def cached_check(root, agent, model, stamp, check, now=None):
         return result
 
 
-def check_candidate(key, agent, account):
+def check_candidate(key, agent, account, allow_switch=True):
     try:
         return run_probe(key)
     except ProbeFailure as exc:
-        attempt = {"eligible": False, "reason": probe_reason(exc.diagnostic)}
+        reason = probe_reason(exc.diagnostic)
+        probe = CATALOG.providers[CATALOG.models[key]["provider"]]["probe"]
+        if probe["adapter"] == "codebuddy" and reason != "model-queued":
+            reason = codebuddy_recovery(exc.diagnostic)
+        attempt = {"eligible": False, "reason": reason}
         retry = retry_after_seconds(exc.diagnostic)
         if retry:
             attempt["retry_after"] = retry
-        if attempt["reason"] == "account-quota" and account.get("effective"):
-            effect = account_action(agent, ["--apply", "--stamp", account["stamp"]], exc.diagnostic)
-            attempt["account_action"] = effect.get("action", "unavailable")
+        if attempt["reason"] == "account-quota":
+            if not allow_switch:
+                # A second failure in one route cools the new account but never switches again.
+                quota_recovery.observe_identity(agent, account.get("identity"), exc.diagnostic)
+            elif account.get("effective"):
+                effect = account_action(agent, ["--apply", "--stamp", account["stamp"]], exc.diagnostic)
+                attempt["account_action"] = effect.get("action", "unavailable")
+                if effect.get("verifiedIdentity"):
+                    attempt["_verifiedIdentity"] = effect["verifiedIdentity"]
         reset = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC[+-]\d{1,2})", exc.diagnostic)
         if reset:
             attempt["provider_reset"] = reset[1]
@@ -617,8 +671,40 @@ def verified_candidate(agent, model, listings=None):
         return {"eligible": False, "reason": type(exc).__name__}
     account = account_action(agent, ["--status"])
     root = Path(os.environ.get("XDG_STATE_HOME", Path.home()/".local/state"))/"rift-dispatch"/"probes"
-    tag = account.get("stamp") if account.get("effective") else None
+    identity = account.get("identity") if agent == "codebuddy" and account.get("effective") else None
+    if identity and quota_recovery.identity_cooling(agent, identity):
+        # A locally cooling account is not probed and cannot reuse an older receipt.
+        return {"eligible": False, "reason": "account-cooling",
+                "probeAttempts": 0, "provider": host}
+    def cache_tag(row):
+        if not row.get("effective"):
+            return None
+        # CodeBuddy follows the account, so a rebound slot cannot inherit a receipt.
+        return row.get("identity") if agent == "codebuddy" else row.get("stamp")
+    tag = cache_tag(account)
     result = cached_check(root, agent, key, tag, lambda: check_candidate(key, agent, account))
+    attempts = 0 if result.get("cached") else 1
+    if result.get("account_action") == "switched":
+        # Only an identity verified at switch time may earn a fresh probe.
+        verified = result.pop("_verifiedIdentity", None)
+        fresh = account_action(agent, ["--status"])
+        new_tag = cache_tag(fresh)
+        ready = bool(new_tag and new_tag != tag)
+        if ready and agent == "codebuddy":
+            ready = bool(verified and fresh.get("identity") == verified
+                         and verified in quota_recovery.authorized_identities(agent))
+        if ready:
+            follow = cached_check(root, agent, key, new_tag,
+                                  lambda: check_candidate(key, agent, fresh, allow_switch=False))
+            if not follow.get("cached"):
+                attempts += 1
+            switched = result["account_action"]
+            result = follow
+            result["account_action"] = switched
+        else:
+            result["account_action"] = "pending"
+    result.pop("_verifiedIdentity", None)
+    result["probeAttempts"] = attempts
     return dict(result, provider=host)
 
 

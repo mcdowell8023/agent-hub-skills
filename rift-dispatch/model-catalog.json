@@ -241,14 +241,15 @@
       "workspaceModel": "codex-routine",
       "personalTier": 1,
       "thinking": "medium",
-      "nativeDevelopment": true
+      "nativeDevelopment": true,
+      "preferred": "buddy-fast"
     },
     "read": {
       "workspaceModel": "codex-read",
       "personalTier": 1,
       "thinking": "medium",
       "nativeDevelopment": false,
-      "preferred": "step-fast"
+      "preferred": "buddy-fast"
     },
     "verification": {
       "workspaceModel": "codex-routine",
@@ -258,9 +259,10 @@
     },
     "fix": {
       "workspaceModel": "codex-routine",
-      "personalTier": 2,
+      "personalTier": 1,
       "thinking": "medium",
-      "nativeDevelopment": true
+      "nativeDevelopment": true,
+      "preferred": "buddy-fast"
     },
     "algorithm": {
       "workspaceModel": "codex-deep",

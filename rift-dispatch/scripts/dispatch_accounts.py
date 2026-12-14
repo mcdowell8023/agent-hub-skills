@@ -10,8 +10,9 @@ import subprocess
 import sys
 
 from dispatch_catalog import CATALOG
-from dispatch_control import recovery
+from dispatch_control import codebuddy_recovery, recovery
 import gift_credits
+import quota_recovery
 
 
 def rsw(*args):
@@ -38,33 +39,85 @@ def active(run, agent):
     return next(row for row in rows if row.get("id", agent) == agent and row.get("installed"))
 
 
+def status_result(agent, row):
+    """Redacted status for callers; no slot names, identities or raw fields."""
+    effective = row.get("effective")
+    identity = quota_recovery.identity_of(agent, row)
+    return {"agent": agent,
+            "stamp": identity if agent == "codebuddy" else stamp(agent, effective),
+            "effective": bool(effective),
+            "registered": len(row.get("slots") or []),
+            "identity": identity}
+
+
 def handle(agent, diagnostic, apply, run, observed=None):
-    action = recovery(diagnostic)
+    classify = codebuddy_recovery if agent == "codebuddy" else recovery
+    action = classify(diagnostic)
     if action != "account-quota":
         return {"action": action}
     account = active(run, agent)
     current = account.get("effective")
     if not current:
         return {"action":"login-required"}
-    if apply and observed != stamp(agent, current):
+    launch_stamp = (quota_recovery.identity_of(agent, account)
+                    if agent == "codebuddy" else stamp(agent, current))
+    if apply and (not launch_stamp or observed != launch_stamp):
         return {"action": "stale-account"}
-    choices = [s for s in account["slots"] if s.get("name") != current]
-    if agent == "qoder-cn" and gift_credits.is_enabled():
-        # The gift path may only continue on an account the user authorized and
-        # that still has a balance. An unauthorized, unidentified or exhausted
-        # slot is never used, so a slot rebound to another account is skipped.
-        allowed = set(gift_credits.available_slots())
-        choices = [s for s in choices if gift_credits.identity_fingerprint(agent, s) in allowed]
-    else:
-        choices = [s for s in choices if usable(s)]
+    slots = {s.get("name"): s for s in account["slots"] if isinstance(s, dict)}
+    current_fp = gift_credits.identity_fingerprint(agent, slots.get(current))
+    frozen = set()
+    if agent == "codebuddy":
+        # An unconfigured list or an unauthorized current identity never switches.
+        frozen = quota_recovery.authorized_identities(agent)
+        if not frozen or not current_fp or current_fp not in frozen:
+            return {"action": "no-available-slot"}
+    if apply:
+        # The account behind the failed call is exhausted; cool it by identity.
+        quota_recovery.observe(agent, account, diagnostic)
+    gift_path = agent == "qoder-cn" and gift_credits.is_enabled()
+    allowed = set(gift_credits.available_slots()) if gift_path else set()
+    # The gift path may only continue on an account the user authorized and
+    # that still has a balance. An unauthorized, unidentified or exhausted
+    # slot is never used, so a slot rebound to another account is skipped.
+    choices = []
+    for name, slot in slots.items():
+        if name == current:
+            continue
+        fingerprint = gift_credits.identity_fingerprint(agent, slot)
+        if agent == "codebuddy" and fingerprint not in frozen:
+            continue  # only deployment-frozen CodeBuddy accounts are candidates
+        if current_fp and fingerprint == current_fp:
+            continue  # another slot name for the same exhausted account
+        if gift_path:
+            if fingerprint not in allowed:
+                continue
+        elif not usable(slot):
+            continue
+        if quota_recovery.slot_cooling(agent, slot):
+            continue
+        choices.append(slot)
     if not choices:
         return {"action": "no-available-slot"}
     if not apply:
         return {"action": "can-switch", "alternates": len(choices)}
-    target = max(choices, key=lambda s: s.get("last_used_at") or "")["name"]
+    chosen = max(choices, key=lambda s: s.get("last_used_at") or "")
+    target = chosen["name"]
+    selected_fp = gift_credits.identity_fingerprint(agent, chosen)
     run("use", agent, target, "--json")
     after = active(run, agent)
-    return {"action": "switched" if after.get("effective") == target else "pending"}
+    if after.get("effective") != target:
+        return {"action": "pending"}
+    verified_fp = None
+    if agent == "codebuddy":
+        # A deferred use or a slot rebound to another account is not a switch.
+        after_slots = {s.get("name"): s for s in after.get("slots") or [] if isinstance(s, dict)}
+        verified_fp = gift_credits.identity_fingerprint(agent, after_slots.get(target))
+        if not verified_fp or verified_fp != selected_fp or verified_fp not in frozen:
+            return {"action": "pending"}
+    result = {"action": "switched"}
+    if agent == "codebuddy":
+        result["verifiedIdentity"] = verified_fp
+    return result
 
 
 def main():
@@ -77,12 +130,11 @@ def main():
     a = ap.parse_args()
     try:
         if a.status:
-            row = active(rsw, a.agent)
-            result = {"agent":a.agent,"stamp":stamp(a.agent,row.get("effective")),
-                      "effective":bool(row.get("effective")),"registered":len(row.get("slots", []))}
+            result = status_result(a.agent, active(rsw, a.agent))
         else:
             message = sys.stdin.read(65536)
-            if a.apply and not a.stamp and recovery(message)=="account-quota":
+            classify = codebuddy_recovery if a.agent == "codebuddy" else recovery
+            if a.apply and not a.stamp and classify(message)=="account-quota":
                 ap.error("--apply requires the account stamp from before the failed call")
             root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home()/".local/state"))) / "rift-dispatch"
             root.mkdir(mode=0o700, parents=True, exist_ok=True)

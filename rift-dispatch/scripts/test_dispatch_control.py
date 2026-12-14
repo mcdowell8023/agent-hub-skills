@@ -10,6 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import dispatch_control as ctl
 from dispatch_probes import decode_answer, ProbeFailure
+import gift_credits
+import quota_recovery
 
 
 class DispatchTests(unittest.TestCase):
@@ -144,7 +146,9 @@ class DispatchTests(unittest.TestCase):
     def test_cli_limit_returned_only_on_stderr_with_success_exit(self):
         with self.assertRaises(ProbeFailure) as ctx:
             decode_answer(0,b"", "429 您的使用量已超出频率限制，将在 2026-12-13 00:13:05 UTC+8 重置".encode())
-        self.assertEqual(ctl.recovery(ctx.exception.diagnostic),"backoff")
+        # CodeBuddy's user quota is switchable; the generic classifier stays conservative.
+        self.assertEqual(ctl.codebuddy_recovery(ctx.exception.diagnostic), "account-quota")
+        self.assertEqual(ctl.recovery(ctx.exception.diagnostic), "backoff")
 
 
 class GiftAdmissionTests(unittest.TestCase):
@@ -565,3 +569,224 @@ class QueueCooldownTests(unittest.TestCase):
             hit = ctl.cached_check(Path(tmp), "codebuddy", None, "tag", check, 400)
         self.assertEqual(len(calls), 1)
         self.assertEqual(hit["cacheRemaining"], 45)
+
+
+class CodeBuddyQuotaTests(unittest.TestCase):
+    """Only explicit CodeBuddy user-quota evidence may switch accounts."""
+
+    CLI = ("429 您的使用量已超出频率限制，将在 2026-12-15 00:28:32 UTC+8 重置，"
+           "您也可以切换其他模型继续使用。")
+
+    def acp(self, **extra):
+        error = {"code": 6004, "message": "429 您的使用量已超出配额限制",
+                 "data": {"category": "quota", "resetAt": "2026-12-15T00:28:32+08:00"}}
+        error.update(extra)
+        return json.dumps(error, ensure_ascii=False).lower()
+
+    def test_cli_user_quota_switches(self):
+        self.assertEqual(ctl.codebuddy_recovery(self.CLI), "account-quota")
+
+    def test_acp_json_429_code_6004_and_nested_quota_category_switches(self):
+        self.assertEqual(ctl.codebuddy_recovery(self.acp()), "account-quota")
+
+    def test_generic_account_quota_wording_still_switches(self):
+        self.assertEqual(ctl.codebuddy_recovery("HTTP 429 account quota exhausted"), "account-quota")
+
+    def test_public_limits_queues_retry_after_and_bare_signals_never_switch(self):
+        cases = (
+            "HTTP 429 Too many requests",
+            json.dumps({"code": 6004, "message": "429 quota exceeded"}, ensure_ascii=False),
+            json.dumps({"code": 6004, "message": "429 quota exceeded",
+                        "data": {"category": "concurrency"}}, ensure_ascii=False),
+            "429 您的使用量已超出频率限制 RESOURCE_LIMIT isQueued=true",
+            "429 您的使用量已超出频率限制 retryAfterSeconds=60",
+            "HTTP 429 organization quota exhausted",
+            "HTTP 429 account quota exhausted; retry-after: 60",
+        )
+        for message in cases:
+            with self.subTest(message=message):
+                self.assertEqual(ctl.codebuddy_recovery(message), "backoff")
+        bare_code = json.dumps({"code": 6004, "message": "request rejected"}, ensure_ascii=False)
+        bare_category = json.dumps({"code": 6004, "data": {"category": "quota"}},
+                                   ensure_ascii=False)
+        self.assertEqual(ctl.codebuddy_recovery(bare_code), "diagnose")
+        self.assertNotEqual(ctl.codebuddy_recovery(bare_category), "account-quota")
+
+    def test_auth_negation_shared_and_fake_code_never_switch(self):
+        cases = (
+            "HTTP 401 Invalid token. Check your quota limits",
+            "您的使用量未超出频率限制，将在 2026-12-15 00:28:32 UTC+8 重置",
+            "429 your quota is not exhausted",
+            "429 user quota exceeded: shared rate limit",
+            '{"statusCode":429,"requestId":"6004","category":"quota"}',
+        )
+        for message in cases:
+            with self.subTest(message=message):
+                self.assertNotEqual(ctl.codebuddy_recovery(message), "account-quota")
+
+    def test_structured_status_code_with_a_real_code_field_switches(self):
+        message = json.dumps({"statusCode": 429, "code": 6004, "data": {"category": "quota"}},
+                             ensure_ascii=False)
+        self.assertEqual(ctl.codebuddy_recovery(message), "account-quota")
+
+    def test_capacity_settings_and_requestid_429_never_switch(self):
+        cases = (
+            "429 insufficient capacity for your quota limits",
+            '{"requestId":"429","code":6004,"category":"quota"}',
+            "HTTP 429 user quota limits can be checked in settings",
+        )
+        for message in cases:
+            with self.subTest(message=message):
+                self.assertNotEqual(ctl.codebuddy_recovery(message), "account-quota")
+
+    def test_other_providers_never_honor_codebuddy_markers(self):
+        self.assertEqual(ctl.recovery(self.CLI), "backoff")
+        self.assertEqual(ctl.recovery(self.acp()), "backoff")
+
+
+class CodeBuddySwitchReprobeTests(unittest.TestCase):
+    """A confirmed switch is followed by one probe of the new slot, never a second switch."""
+
+    AGENT = "codebuddy"
+    MODEL = "hy4flash-free"
+    RESET_MSG = ("429 您的使用量已超出频率限制，将在 2026-12-15 00:28:32 UTC+8 重置，"
+                 "您也可以切换其他模型继续使用。")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {"XDG_STATE_HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        quota_recovery.authorize("codebuddy", [self.status("a")["identity"],
+                                               self.status("b")["identity"]])
+        self.statuses = []
+        self.last_status = self.status("b")
+        self.applies = []
+        self.probes = []
+        self.failures = [self.RESET_MSG]
+        self.apply_result = {"action": "switched", "verifiedIdentity":
+                             gift_credits.identity_fingerprint(
+                                 "codebuddy", {"identity": {"uid": "uid-b", "username": "b"}})}
+
+    def status(self, name):
+        mark = gift_credits.identity_fingerprint(
+            self.AGENT, {"identity": {"uid": "uid-" + name, "username": name}})
+        return {"agent": self.AGENT, "stamp": mark, "effective": True,
+                "identity": mark, "registered": 2}
+
+    def account(self, agent, args, diagnostic=""):
+        if args[0] == "--status":
+            return self.statuses.pop(0) if self.statuses else self.last_status
+        if args[0] == "--apply":
+            self.applies.append(args)
+            return self.apply_result
+        return {}
+
+    def answer(self, probe, model, nonce):
+        self.probes.append(nonce)
+        if self.failures:
+            raise ProbeFailure(self.failures.pop(0))
+        return {"type": "result", "subtype": "success", "result": nonce,
+                "rawUsage": {"credit": 0}, "total_cost_usd": 0}
+
+    def route(self):
+        with patch.object(ctl, "account_action", side_effect=self.account), \
+                patch.object(ctl, "answer", side_effect=self.answer), \
+                patch.object(ctl, "paseo_models", return_value=[
+                    {"id": self.MODEL, "name": self.MODEL, "description": "0.00x Credit"}]):
+            return ctl.verified_candidate(self.AGENT, self.MODEL)
+
+    def test_confirmed_switch_probes_the_new_slot_once(self):
+        self.statuses = [self.status("a"), self.status("b")]
+        result = self.route()
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["account_action"], "switched")
+        self.assertEqual(result["probeAttempts"], 2)
+        self.assertEqual(self.applies, [["--apply", "--stamp", self.status("a")["identity"]]])
+        self.assertEqual(len(self.probes), 2)
+
+    def test_second_failure_cools_the_new_account_without_again_switching(self):
+        self.failures = [self.RESET_MSG, self.RESET_MSG]
+        self.statuses = [self.status("a"), self.status("b")]
+        result = self.route()
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["account_action"], "switched")
+        self.assertEqual(result["probeAttempts"], 2)
+        self.assertEqual(len(self.applies), 1)
+        self.assertEqual(len(self.probes), 2)
+        cooled = {"name": "b", "identity": {"uid": "uid-b", "username": "b"}}
+        self.assertTrue(quota_recovery.slot_cooling(self.AGENT, cooled))
+        # A later route on the cooled slot reuses the receipt: no further probe or switch.
+        self.statuses = []
+        self.last_status = self.status("b")
+        again = self.route()
+        self.assertEqual(again["reason"], "account-cooling")
+        self.assertFalse(again["eligible"])
+        self.assertEqual(again["probeAttempts"], 0)
+        self.assertEqual(len(self.applies), 1)
+        self.assertEqual(len(self.probes), 2)
+
+    def test_pending_switch_is_not_a_confirmed_switch(self):
+        self.apply_result = {"action": "pending"}
+        self.statuses = [self.status("a"), self.status("b")]
+        result = self.route()
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["account_action"], "pending")
+        self.assertEqual(result["probeAttempts"], 1)
+        self.assertEqual(len(self.probes), 1)
+
+    def test_a_new_slot_receipt_is_never_written_under_the_old_slot_key(self):
+        self.statuses = [self.status("a"), self.status("b")]
+        self.assertTrue(self.route()["eligible"])
+        self.assertEqual(len(self.probes), 2)
+        # An observer still holding the old stamp sees the old failure, not the new success.
+        self.statuses = [self.status("a")]
+        self.last_status = self.status("a")
+        old = self.route()
+        self.assertFalse(old["eligible"])
+        self.assertTrue(old.get("cached"))
+        self.assertEqual(len(self.probes), 2)
+        self.assertEqual(len(self.applies), 1)
+        # The new stamp reads its own successful receipt.
+        self.statuses = [self.status("b")]
+        self.last_status = self.status("b")
+        new = self.route()
+        self.assertTrue(new["eligible"])
+        self.assertTrue(new.get("cached"))
+        self.assertEqual(len(self.probes), 2)
+
+    def test_an_old_cached_switch_without_a_verified_identity_is_not_reused(self):
+        self.apply_result = {"action": "switched"}  # an older receipt has no verified identity
+        self.statuses = [self.status("a"), self.status("b")]
+        result = self.route()
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["account_action"], "pending")
+        self.assertEqual(result["probeAttempts"], 1)
+        self.assertEqual(len(self.probes), 1)
+
+    def test_cooled_current_account_skips_the_real_probe(self):
+        self.failures = []
+        self.statuses = [self.status("a")]
+        self.assertTrue(self.route()["eligible"])
+        quota_recovery.observe_identity(self.AGENT, self.status("a")["identity"],
+                                        "HTTP 429 account quota exhausted")
+        self.statuses = [self.status("a")]
+        result = self.route()
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "account-cooling")
+        self.assertEqual(result["probeAttempts"], 0)
+        self.assertEqual(len(self.probes), 1)
+
+    def test_a_rebound_slot_does_not_inherit_the_old_receipt(self):
+        self.statuses = [self.status("a")]
+        self.failures = []
+        self.assertTrue(self.route()["eligible"])
+        self.assertEqual(len(self.probes), 1)
+        rebound = self.status("a")
+        rebound["identity"] = gift_credits.identity_fingerprint(
+            self.AGENT, {"identity": {"uid": "uid-other", "username": "a"}})
+        rebound["stamp"] = rebound["identity"]
+        self.statuses = [rebound]
+        self.assertTrue(self.route()["eligible"])
+        self.assertEqual(len(self.probes), 2)

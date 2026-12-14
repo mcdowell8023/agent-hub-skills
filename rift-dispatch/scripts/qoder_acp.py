@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
-from dispatch_control import recovery, account_action
+from dispatch_control import codebuddy_recovery, recovery, account_action
 import gift_credits
 
 
@@ -116,7 +116,7 @@ class PendingPrompts:
         if item is None:
             return [msg]
         if "error" in msg:
-            error = json.dumps(msg["error"]).lower()
+            error = json.dumps(msg["error"], ensure_ascii=False).lower()
             if self.gift:
                 outcome = gift_credits.observe(error, "acp", self.stamp)
                 if outcome.get("action") == "slot-exhausted":
@@ -126,7 +126,8 @@ class PendingPrompts:
                     return [notice(item["session"], self.gift_notice(action)), msg]
             if self.provider == "qoder-cn" and ("resource_limit" in error or "isqueued" in error):
                 return [notice(item["session"], "Qoder 服务报告资源排队。请按服务端等待时间处理。"), msg]
-            if self.recover and recovery(error) == "account-quota":
+            classify = codebuddy_recovery if self.provider == "codebuddy" else recovery
+            if self.recover and classify(error) == "account-quota":
                 action = self.recover(error)
                 return [notice(item["session"], "登记账号额度已耗尽。rsw 处理结果为 " + action + "。本次任务没有自动重发。"), msg]
             return [msg]
@@ -187,7 +188,11 @@ def limit_handler(provider, account, message):
         return "gift-retired"
     if not account.get("effective"):
         return "no-active-account"
-    return account_action(provider, ["--apply", "--stamp", account["stamp"]], message).get("action", "unavailable")
+    # The CodeBuddy launch stamp follows the account, so a rebound slot is stale.
+    mark = account.get("identity") if provider == "codebuddy" else account.get("stamp")
+    if not mark:
+        return "no-active-account"
+    return account_action(provider, ["--apply", "--stamp", mark], message).get("action", "unavailable")
 
 
 def main(argv):

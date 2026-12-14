@@ -1,5 +1,13 @@
 # Rift Dispatch — 变更记录
 
+## 2026-12-14｜个人付费按成本分档，免费优先与账号恢复边界不变
+
+- 个人默认 read、routine 和 fix 取一档首选 buddy-fast，也就是 HY4 0.03 倍。常规 development 保持一档原序 MiniMax、Step、HY4。算法、显式 fix 二档、complex 与 review 不降级。
+- 默认一档在型号或入口不兼容时，按目录顺序继续试同档。同档确实无可用才试二档。回执写实际档位和 fallbackReason。显式 --model、--tier 或 --thinking 不放宽付费约束。升级到更贵的档位要说明原因。
+- 免费候选轨迹只记白名单账号动作 switched、pending、stale-account、no-available-slot、can-switch、login-required、rsw-unavailable、unauthorized、gift-slot-not-authorized。原因码同样走已知短枚举。probeAttempts 收在 0 到 2，缺失就省略。cooldownSeconds 与 cacheRemaining 只收非负整数。错型号不记 eligible 成功。回执缺失记 receipt-missing，非零费率记跳过原因码。原始报错、非字符串诊断、异常计数和账号都不落盘。
+- CodeBuddy 账号恢复只认明确账号耗尽的 CLI 429，或结构化 429 同时带 code=6004 和 category=quota。裸 6004 加 quota、排队、共享限流和普通 429 都按退避处理，不切槽。恢复只在本机明确授权的冻结身份上进行，未授权不切，过期、冷却与同账号别名跳过，pending 不算成功，按原生 rsw effective 与身份核对，最多一个备用身份。确认切槽后只对免费候选重探一次合成回复，业务请求不重放。新增或改绑账号不继承授权，需重新明确授权。Qoder 沿用现有赠额授权，MiniMax 不自动切。授权命令见 [选模与维护](model-routing.md) 的账号槽一节。
+- 新规则只改个人。WB 兜底、授权与个人应急钱包、审查隔离和免费优先边界保持原样。
+
 ## 2026-12-14｜免费与赠额思考档自适应，排队与超时冷却
 
 - `--thinking` 请求档只在免费候选与已授权赠额中自适应。该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行就省略思考参数。修复 hy4flash-free（支持 high 与 enabled，默认 high）被 `--thinking medium` 绝对过滤、连探活都不发的问题。档位取实时目录，不硬编码厂商 ID。

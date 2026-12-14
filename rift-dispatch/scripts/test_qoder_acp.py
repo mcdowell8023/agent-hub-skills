@@ -117,6 +117,20 @@ class GiftSessionTests(unittest.TestCase):
             state.server({"id": 1, "error": {"message": "gift credits exhausted"}})
         observe.assert_not_called()
 
+    def test_codebuddy_limit_handler_stamps_the_account_identity(self):
+        account = {"effective": True, "stamp": "name-derived", "identity": "a" * 16}
+        with patch("qoder_acp.account_action") as action:
+            action.return_value = {"action": "switched"}
+            self.assertEqual(qoder_acp.limit_handler("codebuddy", account, "429 quota"), "switched")
+        self.assertEqual(action.call_args.args[1], ["--apply", "--stamp", "a" * 16])
+
+    def test_codebuddy_limit_handler_requires_an_identity(self):
+        account = {"effective": True, "stamp": "name-derived"}
+        with patch("qoder_acp.account_action") as action:
+            self.assertEqual(qoder_acp.limit_handler("codebuddy", account, "429 quota"),
+                             "no-active-account")
+        action.assert_not_called()
+
     def test_switch_stops_once_the_gift_path_is_retired(self):
         account = {"effective": True, "stamp": "a" * 16}
         with patch("qoder_acp.gift_credits.is_retired", return_value=True), \
@@ -137,6 +151,32 @@ class GiftSessionTests(unittest.TestCase):
         with patch("qoder_acp.gift_credits.observe") as observe:
             state.server({"id": 1, "error": {"message": "gift credits exhausted"}})
         observe.assert_called_once_with('{"message": "gift credits exhausted"}', "acp", None)
+
+    def test_codebuddy_acp_quota_error_switches_once_without_replaying_business(self):
+        seen=[]
+        state = PendingPrompts(provider="codebuddy",
+                               recover=lambda message: seen.append(message) or "switched")
+        state.client({"id":1,"method":"session/prompt","params":{"sessionId":"s"}},0)
+        error = {"id":1,"error":{"code":6004,"message":"429 您的使用量已超出配额限制",
+                                 "data":{"category":"quota"}}}
+        events = state.server(error)
+        self.assertEqual(len(seen),1)
+        self.assertIn("6004",seen[0])
+        self.assertIn("配额",seen[0])          # ensure_ascii=False keeps the diagnostic readable
+        self.assertIn("category",seen[0])      # nested data is part of the classification
+        self.assertEqual(events[-1],error)     # no business replay
+
+    def test_qoder_never_honors_the_codebuddy_specific_code(self):
+        seen=[]
+        state = PendingPrompts(provider="qoder-cn",
+                               recover=lambda message: seen.append(message) or "switched")
+        state.client({"id":1,"method":"session/prompt","params":{"sessionId":"s"}},0)
+        error = {"id":1,"error":{"code":6004,"message":"429 您的使用量已超出配额限制",
+                                 "data":{"category":"quota"}}}
+        with patch("qoder_acp.gift_credits.observe") as observe:
+            state.server(error)
+        observe.assert_called_once()
+        self.assertEqual(seen,[])
 
     def test_session_default_is_only_pinned_for_an_authorized_gift_path(self):
         from types import SimpleNamespace

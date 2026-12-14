@@ -64,6 +64,10 @@ Hub 当天另以免登录、无其他 provider 的隔离 OpenCode 会话抽测�
 
 两种目录都先检查适配的免费候选。目录中的模型名和探活成功各自只证明一部分，免费资格还要有实际的零计费回执。只免费指令在候选耗尽后停止。个人目录的订阅顺序见目录；订阅计划与现金 API 分开。WB 正常兜底从任务取 Codex 型号。固定命令走脚本。给某个订阅或型号的许可只约束免费池之后的候选。
 
+个人付费按成本分档，排在免费与赠额之后。默认 read、routine 和 fix 取一档首选 buddy-fast，也就是 HY4 0.03 倍。常规 development 保持一档原序 MiniMax、Step、HY4。算法、显式 fix 二档、complex 和 review 不降级。映射只写在目录，代码里不写厂商型号。
+
+默认一档在型号或入口不兼容时，按目录顺序继续试同档。同档确实无可用才试二档，回执写实际档位和 fallbackReason。显式 --model、--tier 或 --thinking 不放宽付费约束。升级到更贵档位要在派单说明里写原因。WB 兜底、授权与个人应急钱包、审查隔离和免费优先边界保持原样。
+
 WB 应急例外绑定设备、工作项、确切的规范化目录、允许的钱包和工作/资料范围。只在当前账号的官方 Codex 限额返回明确耗尽证据、且同项授权匹配时使用个人订阅。一般 429、空输出、模型目录缺项或限额接口不可用都不能单独触发例外。没有具体事项授权时先给出缺项；仍有脚本、已排队构建或独立在途任务时可继续推进。工作项结项时撤销本地授权。授权期限可额外设定，跨机接手时只在用户原授权覆盖两端的前提下，分别按对应目录登记。额度按机器当前账户读取。
 
 ```bash
@@ -81,7 +85,17 @@ python3 scripts/dispatch_control.py budget revoke --work-item "$item" --cwd "$ta
 
 账号槽由 rsw 管理，目录里只登记脱敏指纹，不写账号名。
 
+CodeBuddy 账号恢复只认明确账号耗尽的 CLI 429，或结构化 429 同时带 code=6004 和 category=quota。裸 6004 加 quota、排队、共享限流和普通 429 都按退避处理，不切槽。恢复只在本机明确授权的冻结身份上进行，未授权不切，过期、冷却与同账号别名跳过，pending 不算成功，按原生 rsw effective 与身份核对，最多一个备用身份。确认切槽后只对免费候选重探一次合成回复，业务请求不重放。新增或改绑账号不继承授权，需重新明确授权后用下面命令登记。Qoder 沿用现有赠额授权，MiniMax 不自动切。账号动作只透传白名单枚举 switched、pending、stale-account、no-available-slot、can-switch、login-required、rsw-unavailable、unauthorized、gift-slot-not-authorized。原因码与非负整数计数同样走白名单，缺失的探活次数省略，非零费率记为跳过，错型号不记成功。轨迹不写原始报错或账号。
+
 ```bash
+# 先对照脱敏身份，不把真实指纹写进仓库
+python3 scripts/quota_recovery.py fingerprints
+# 登记明确授权的账号指纹，多个 --fingerprint 重复给出
+python3 scripts/quota_recovery.py authorize --fingerprint <指纹>
+# 变更已冻结的授权要带 --replace
+python3 scripts/quota_recovery.py authorize --replace --fingerprint <新指纹>
+# 授权文件在 XDG_STATE_HOME/rift-dispatch/codebuddy-auth.json
+
 rsw list <agent> --json      # 查看已登记槽：名称、脱敏身份、到期时间、指纹
 rsw use <agent> <slot> --json # 切换当前生效槽
 rsw status <agent> --json     # 读当前生效槽与全部登记槽

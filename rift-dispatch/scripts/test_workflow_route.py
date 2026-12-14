@@ -16,6 +16,7 @@ MINIMAX = "minimax-code/m:minimax:MiniMax-M3.1-Flash:v:thinking"
 STEP_FLASH = "pi/stepfun/step-3.7-flash"
 STEP_ROUTER = "pi/stepfun/step-router-v1"
 DS_FLASH = "codebuddy-code/deepseek-v4.1-flash"
+HY4_FLASH = "codebuddy-code/hy4flash"
 PROVIDERS = {
     "codex": {"status":"available","modes":"Default Permissions, Auto-review, Full Access","defaultMode":"auto-review"},
     "codebuddy-code":{"status":"available","modes":"Always Ask, Accept Edits, Auto","defaultMode":"default"},
@@ -64,9 +65,11 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.pick(WB,"script")["action"],"run-script")
 
     def test_personal_topology(self):
-        for task,expected,tier in [("read",STEP_FLASH,1),("mixed",STEP_FLASH,1),
-                                  ("routine",MINIMAX,1),("development",MINIMAX,1),
-                                  ("fix","codebuddy-code/glm-5.3-flash",2),
+        # Default personal read/routine/fix take the cheap tier-1 preferred model.
+        # Development keeps the original tier-1 order (MiniMax, Step, HY4).
+        for task,expected,tier in [("read",HY4_FLASH,1),("mixed",STEP_FLASH,1),
+                                  ("routine",HY4_FLASH,1),("development",MINIMAX,1),
+                                  ("fix",HY4_FLASH,1),
                                   ("algorithm",DS_FLASH,2),("complex","pi/stepfun/step-5",3)]:
             with self.subTest(task=task):
                 result=self.pick(PERSONAL,task)
@@ -79,6 +82,37 @@ class Routes(unittest.TestCase):
         review=self.pick(PERSONAL,"review",tier=4)
         self.assertEqual((review["action"],review["provider"],review["tier"]),
                          ("create-child","pi/stepfun/step-5",4))
+
+    def test_default_tier1_falls_back_to_tier2_only_when_nothing_compatible(self):
+        # Only tier-2 CodeBuddy models are live; default tier-1 tasks fall through
+        # and report the real tier plus a fallback reason.
+        providers = {"codebuddy-code": PROVIDERS["codebuddy-code"]}
+        catalog = lambda _: [{"id": "glm-5.3-flash", "thinkingOptionIds": ["medium"]}]
+        for task in ("read", "routine", "fix", "development"):
+            with self.subTest(task=task):
+                result = resolve(PERSONAL, task, providers, catalog, parent_provider="pi")
+                self.assertEqual(result["provider"], "codebuddy-code/glm-5.3-flash")
+                self.assertEqual(result["tier"], 2)
+                self.assertEqual(result["fallbackReason"], "no-compatible-model-in-requested-tier")
+
+    def test_explicit_tier_model_or_thinking_never_falls_to_tier2(self):
+        providers = {"codebuddy-code": PROVIDERS["codebuddy-code"]}
+        two_catalog = lambda _: [{"id": "glm-5.3-flash", "thinkingOptionIds": ["medium"]}]
+        # Explicit tier stays inside tier 1 and fails instead of relaxing.
+        self.assertEqual(resolve(PERSONAL, "routine", providers, two_catalog,
+                                  tier=1, parent_provider="pi")["action"], "unavailable")
+        # An explicit model outside the live inventory never becomes another model.
+        self.assertEqual(resolve(PERSONAL, "routine", providers, two_catalog,
+                                  only="minimax-fast", parent_provider="pi")["action"], "unavailable")
+        # Explicit thinking on a tier-1-only inventory does not silently buy tier 2.
+        medium_only = lambda _: [{"id": "hy4flash", "thinkingOptionIds": ["medium"]}]
+        self.assertEqual(resolve(PERSONAL, "routine", providers, medium_only,
+                                  thinking="high", parent_provider="pi")["action"], "unavailable")
+
+    def test_fix_tier2_omits_tier1_preferred(self):
+        result = self.pick(PERSONAL, "fix", tier=2)
+        self.assertEqual((result["provider"], result["tier"]), ("codebuddy-code/glm-5.3-flash", 2))
+        self.assertNotIn("fallbackReason", result)
 
     def test_first_tier_fallback_and_mac_codebuddy_alias(self):
         p={"codebuddy-local": PROVIDERS["codebuddy-code"]}
@@ -547,3 +581,110 @@ class ReceiptMatchTests(unittest.TestCase):
                                  gift_probe=lambda *a: {"eligible": True, "model": "other"})
         self.assertEqual(result["provider"], "codex/gpt-6-luna")
         self.assertNotEqual(result.get("creditSource"), "gift")
+
+
+class PersonalTraceTests(ThinkingAdaptationTests):
+    """Free-candidate trace carries only whitelisted enums and bounded counters."""
+
+    def trace_for(self, probe):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-trace"
+        rows = free_rows(["high"]) + [{"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]
+        result = self.route_free(WB, {"codebuddy-code": rows, "codex": rows[1:]},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                                 probe, record=record)
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
+        entry = next(c for c in seen["trace"]["candidates"]
+                     if c.get("model") == "codebuddy-code/hy4flash-free")
+        return entry
+
+    def test_trace_whitelists_account_action_and_clamps_probe_attempts(self):
+        entry = self.trace_for(lambda agent, mid: {
+            "eligible": False, "reason": "account-quota", "account_action": "switched",
+            "probeAttempts": 9, "rawError": "secret@account", "account": "private"})
+        self.assertEqual(entry["account_action"], "switched")
+        self.assertEqual(entry["accountAction"], "switched")
+        self.assertEqual(entry["probeAttempts"], 2)
+        self.assertFalse(entry["eligible"])
+        self.assertNotIn("rawError", entry)
+        self.assertNotIn("account", entry)
+
+    def test_trace_ignores_unknown_account_action(self):
+        entry = self.trace_for(lambda agent, mid: {
+            "eligible": False, "reason": "account-quota",
+            "account_action": "raw-error-with-account-name"})
+        self.assertNotIn("accountAction", entry)
+        self.assertEqual(entry["reason"], "account-quota")
+
+    def test_trace_never_marks_wrong_model_eligible(self):
+        entry = self.trace_for(lambda agent, mid: {
+            "eligible": True, "model": "some-other-model"})
+        self.assertFalse(entry["eligible"])
+
+    def test_trace_distinguishes_missing_receipt(self):
+        entry = self.trace_for(lambda agent, mid: None)
+        self.assertEqual(entry["reason"], "receipt-missing")
+        self.assertFalse(entry["eligible"])
+
+    def test_trace_rejects_unknown_reason_and_invalid_field_types(self):
+        entry = self.trace_for(lambda agent, mid: {
+            "eligible": False, "reason": "raw HTTP 429 secret@account",
+            "cooldownSeconds": -5, "cacheRemaining": "300",
+            "account_action": ["switched"], "probeAttempts": {"n": 1}})
+        self.assertNotIn("reason", entry)
+        self.assertNotIn("cooldownSeconds", entry)
+        self.assertNotIn("cacheRemaining", entry)
+        self.assertNotIn("account_action", entry)
+        self.assertNotIn("accountAction", entry)
+        self.assertNotIn("probeAttempts", entry)
+
+    def test_trace_accepts_actual_account_action_enums(self):
+        for action in ("rsw-unavailable", "login-required", "unauthorized",
+                       "gift-slot-not-authorized", "can-switch"):
+            with self.subTest(action=action):
+                entry = self.trace_for(lambda agent, mid, a=action: {
+                    "eligible": False, "reason": "account-quota", "account_action": a})
+                self.assertEqual(entry["account_action"], action)
+
+    def test_gift_receipt_without_probe_attempts_omits_counter(self):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-gift"
+        rows = [{"id": "gfmodel", "thinkingOptionIds": ["high"], "defaultThinkingOptionId": "high"}]
+        self.route_free(WB, {"qoderclicn": rows},
+                        ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                        lambda *a: self.fail("free probe not expected"),
+                        active=True, record=record,
+                        gift_probe=lambda *a: {"eligible": True, "model": "gfmodel"})
+        entry = next(c for c in seen["trace"]["candidates"] if c.get("stage") == "gift")
+        self.assertNotIn("probeAttempts", entry)
+
+    def test_trace_records_non_zero_rate_skip(self):
+        seen = {}
+        def record(result, task, trace):
+            seen["trace"] = trace
+            return "decision-rate"
+        rows = [{"id": "hy4flash-free", "description": "0.5x Credit",
+                 "thinkingOptionIds": ["high"], "defaultThinkingOptionId": "high"},
+                {"id": "gpt-6-luna", "thinkingOptionIds": ["medium"]}]
+        result = self.route_free(WB, {"codebuddy-code": rows[:1], "codex": rows[1:]},
+                                 ["--cwd", "~/wb", "--task", "read", "--parent-provider", "pi"],
+                                 lambda *a: self.fail("probe must not run for a paid rate"),
+                                 record=record)
+        self.assertEqual(result["provider"], "codex/gpt-6-luna")
+        entry = next(c for c in seen["trace"]["candidates"]
+                     if c.get("model") == "codebuddy-code/hy4flash-free")
+        self.assertEqual(entry["skipped"], "non-zero-rate")
+
+    def test_trace_keeps_cooling_and_unverified_reasons_on_paid_fallback(self):
+        for reason in ("account-cooling", "gift-receipt-unverified"):
+            with self.subTest(reason=reason):
+                entry = self.trace_for(lambda agent, mid, r=reason: {
+                    "eligible": False, "reason": r})
+                self.assertEqual(entry["reason"], reason)
+        unknown = self.trace_for(lambda agent, mid: {
+            "eligible": False, "reason": "unlisted-reason-code"})
+        self.assertNotIn("reason", unknown)

@@ -14,6 +14,34 @@ from gift_credits import is_enabled as gift_active, is_retired as gift_retired
 
 TASKS = ("script", *CATALOG.tasks)
 
+# Only these bounded enums and non-negative integers may pass into the trace.
+# Raw provider diagnostics and account identifiers never land in a decision record.
+SAFE_ACCOUNT_ACTIONS = frozenset({
+    "switched", "pending", "stale-account", "no-available-slot", "can-switch",
+    "login-required", "rsw-unavailable", "unauthorized", "gift-slot-not-authorized",
+})
+SAFE_REASONS = frozenset({
+    "receipt-missing", "non-zero-rate", "verified-zero", "diagnose", "backoff",
+    "account-quota", "account-cooling", "model-queued", "probe-timeout", "no-zero-rate-model",
+    "answer-model-or-billing-unverified", "no-eligible-candidate",
+    "no-eligible-free-model", "unknown-free-model", "no-gift-model",
+    "gift-slot-not-authorized", "gift-receipt-unverified", "gift-model-not-enabled", "gift-model-not-offered",
+    "gift-catalog-unavailable", "unknown-gift-model", "qoder-gift-not-authorized",
+    "qoder-gift-credits-exhausted", "gift-credits-are-not-a-paid-pool",
+})
+
+
+def safe_reason(value):
+    """Short known reason codes only; reject raw diagnostics and non-strings."""
+    return value if isinstance(value, str) and value in SAFE_REASONS else None
+
+
+def safe_count(value, ceiling=None):
+    """Non-negative ints only, optionally bounded; bool and junk are rejected."""
+    if type(value) is not int or value < 0:
+        return None
+    return value if ceiling is None else min(value, ceiling)
+
 
 def provider_family(name):
     return CATALOG.family(name) or (name or "").strip().lower() or None
@@ -82,7 +110,7 @@ def blocked(reason):
     return {"action": "blocked", "reason": reason}
 
 
-def personal_candidates(task, tier, key, wallets=None):
+def personal_candidates(task, tier, key, wallets=None, flex_fallback=False):
     rule = CATALOG.tasks[task]
     rank = tier or (CATALOG.rank.get(key) if key else None) or rule["personalTier"]
     if rank == 4 and task != "review":
@@ -99,6 +127,11 @@ def personal_candidates(task, tier, key, wallets=None):
         if preferred in keys:
             keys.remove(preferred)
             keys.insert(0, preferred)
+        # An unpinned default tier-1 request may try tier 2 only after every
+        # tier-1 model is incompatible. An explicit tier/model/thinking never
+        # reaches here, so a paid constraint is never relaxed silently.
+        if flex_fallback and rank == 1:
+            keys.extend(k for k in CATALOG.tiers[2] if k not in keys)
     if wallets is not None:
         if key is None and tier is None:
             for higher in range(rank + 1, 4):
@@ -109,7 +142,8 @@ def personal_candidates(task, tier, key, wallets=None):
     return {"specs": [CATALOG.spec(k) for k in keys], "tier": rank}
 
 
-def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=None, cwd=None):
+def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=None, cwd=None,
+                    thinking=None):
     key = CATALOG.find(only)
     if only is not None and not key:
         return blocked("unknown-model")
@@ -124,7 +158,8 @@ def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=N
             if tier is not None and (tier != 4 or task != "review"):
                 return blocked("model-not-authorized-for-tier")
             return {"specs": [CATALOG.spec(key)], "tier": tier, "scope": "personal"}
-        return dict(personal_candidates(task, tier, key), scope="personal")
+        flex = tier is None and key is None and thinking is None
+        return dict(personal_candidates(task, tier, key, flex_fallback=flex), scope="personal")
 
     if policy["rule"] != "wb-free-pool-only":
         return blocked("workspace-policy-unresolved")
@@ -216,7 +251,8 @@ def resolve(policy, task, providers, models, *, tier=None, thinking=None, only=N
             parent_provider=None, authorize_provider=None, work_item=None, cwd=None):
     if task == "script":
         return {"action":"run-script"}
-    selection = paid_candidates(policy, task, tier, only, authorize_provider, work_item=work_item, cwd=cwd)
+    selection = paid_candidates(policy, task, tier, only, authorize_provider, work_item=work_item,
+                                cwd=cwd, thinking=thinking)
     if "action" in selection:
         return selection
     specs = selection["specs"]
@@ -234,10 +270,13 @@ def resolve(policy, task, providers, models, *, tier=None, thinking=None, only=N
             return {"action": "blocked", "reason": "parent-provider-unknown"}
         result = prepare(specs, catalog, models, effort, thinking is not None, task == "review")
     result.update({k: v for k, v in selection.items() if k != "specs"})
-    if result.get("grant") and result.get("provider") and result["tier"] != 4:
-        actual_rank = CATALOG.rank[CATALOG.find(result["provider"])]
-        if actual_rank != result["tier"]:
-            result.update(tier=actual_rank, fallbackReason="no-compatible-authorized-model-in-requested-tier")
+    if isinstance(result.get("tier"), int) and result["tier"] != 4 and result.get("provider"):
+        actual = CATALOG.find(result["provider"])
+        actual_rank = CATALOG.rank.get(actual) if actual else None
+        if actual_rank is not None and actual_rank != result["tier"]:
+            reason = ("no-compatible-authorized-model-in-requested-tier" if result.get("grant")
+                      else "no-compatible-model-in-requested-tier")
+            result.update(tier=actual_rank, fallbackReason=reason)
     return review_constraints(result, task)
 
 
@@ -352,17 +391,33 @@ def route(argv, free_probe, record=None, gift_probe=None):
         return plan["action"] == "create-child"
 
     def note_receipt(stage, plan, receipt):
+        row = receipt if isinstance(receipt, dict) else {}
+        served = plan["provider"].split("/", 1)[1]
+        # A receipt selects only its own model, and only when it is truly free.
+        eligible = row.get("eligible") is True and row.get("model") == served
         entry = {"stage": stage, "model": plan["provider"],
                  "thinking": plan["settings"].get("thinkingOptionId"),
                  "thinkingSource": plan.get("thinkingSource"),
-                 "eligible": receipt.get("eligible") is True,
-                 "cached": bool(receipt.get("cached"))}
-        if not entry["eligible"] and receipt.get("reason"):
-            entry["reason"] = receipt["reason"]
-        if receipt.get("cooldownSeconds") is not None:
-            entry["cooldownSeconds"] = receipt["cooldownSeconds"]
-        if receipt.get("cacheRemaining") is not None:
-            entry["cacheRemaining"] = receipt["cacheRemaining"]
+                 "eligible": eligible, "cached": bool(row.get("cached"))}
+        if not row:
+            entry["reason"] = "receipt-missing"
+        else:
+            reason = safe_reason(row.get("reason"))
+            if not eligible and reason:
+                entry["reason"] = reason
+            action = row.get("account_action")
+            if isinstance(action, str) and action in SAFE_ACCOUNT_ACTIONS:
+                entry["account_action"] = action
+                entry["accountAction"] = action
+            attempts = safe_count(row.get("probeAttempts"), 2)
+            if attempts is not None:
+                entry["probeAttempts"] = attempts
+            cooldown = safe_count(row.get("cooldownSeconds"))
+            if cooldown is not None:
+                entry["cooldownSeconds"] = cooldown
+            remaining = safe_count(row.get("cacheRemaining"))
+            if remaining is not None:
+                entry["cacheRemaining"] = remaining
         trace.setdefault("candidates", []).append(entry)
         return entry["eligible"]
     def models(prv):
@@ -406,7 +461,12 @@ def route(argv, free_probe, record=None, gift_probe=None):
             probe = CATALOG.providers[provider]["probe"]
             rows = [{"modelId": r.get("id"), "name": r.get("id"), "description": r.get("description")}
                     for r in models(host) if r.get("id") == mid]
-            if len(rows) != 1 or not free_models(rows):
+            if len(rows) != 1:
+                continue
+            if not free_models(rows):
+                # A non-zero advertised rate is a skip, not a probe failure.
+                trace.setdefault("candidates", []).append(
+                    {"stage": "free", "model": host + "/" + mid, "skipped": "non-zero-rate"})
                 continue
             trace["probes"] += 1
             receipt = free_probe(probe["agent"], mid)
@@ -417,7 +477,7 @@ def route(argv, free_probe, record=None, gift_probe=None):
                     plan["modelIdentity"] = receipt["modelIdentity"]
                 trace["status"] = "selected"
                 return finish(review_constraints(plan, args.task))
-            if receipt.get("reason") in {"backoff", "account-quota"}:
+            if isinstance(receipt, dict) and safe_reason(receipt.get("reason")) in {"backoff", "account-quota"}:
                 held.add(provider)
     # Non-cash gift credits are a separate, time-limited path after strict zero-fee.
     # A paid request never lands on gift credits, and an explicit gift request never
