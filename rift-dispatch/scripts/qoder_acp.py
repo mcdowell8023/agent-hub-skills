@@ -6,43 +6,15 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from datetime import datetime
 
 from dispatch_control import codebuddy_recovery, recovery, account_action
+from qoder_runtime import process_family, queued_since
 import gift_credits
 
 
 def notice(session, text):
     return {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}
-
-
-def queued_since(root, pids, start):
-    for pid in pids:
-        for log in root.glob("*-p" + str(pid) + "/qodercli.log"):
-            try:
-                with log.open("rb") as stream:
-                    stream.seek(max(0, log.stat().st_size - 65536))
-                    for line in stream:
-                        if b"operation=inference.queue.getStatus" in line:
-                            ts = datetime.fromisoformat(line.partition(b" ")[0].decode())
-                            if ts.timestamp() >= start:
-                                return True
-            except (OSError, ValueError):
-                continue
-    return False
-
-
-def process_family(parent):
-    family = {parent}
-    try:
-        listing = subprocess.check_output(["ps", "-Ao", "pid=,ppid="], text=True, timeout=2)
-        rows = [tuple(map(int, row.split())) for row in listing.splitlines() if row.strip()]
-        for _ in range(5):
-            family.update(pid for pid, ppid in rows if ppid in family)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return family
 
 
 class PendingPrompts:

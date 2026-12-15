@@ -20,6 +20,11 @@ from dispatch_catalog import catalog_check
 import gift_credits
 import quota_recovery
 
+try:
+    import opencode_probe
+except ImportError:
+    opencode_probe = None
+
 if __name__ == "__main__" and sys.argv[1:2] == ["catalog-check"]:
     sys.exit(catalog_check(sys.argv[2:]))
 
@@ -302,6 +307,17 @@ def free_keys(provider=None, requested=None):
 def current_candidate(key, listings):
     row = CATALOG.models[key]
     probe = CATALOG.providers[row["provider"]]["probe"]
+    if probe["adapter"] == "opencode":
+        if opencode_probe is None:
+            raise ValueError("OpenCode probe module is unavailable")
+        # The probe owns the live-directory lookup. An already fetched directory
+        # can still reject an exact-ID mismatch before any request is sent.
+        rows = listings.get(probe["cli"]) if listings is not None else None
+        if rows is not None:
+            exact = [m for m in rows if isinstance(m, dict) and m.get("id") == row["id"]]
+            if len(exact) != 1:
+                return None
+        return CATALOG.hosts(row["provider"])[0]
     if probe["adapter"] == "codebuddy":
         # Some clients only expose the requested ID. Verify the exact ID and the advertised rate
         # before probing; if a receipt exposes a served model, it must also match.
@@ -338,11 +354,34 @@ def run_probe(key):
 
 
 def pool(provider, requested=None):
+    """Legacy single-pass entry point; CodeBuddy keeps its native run_probe path."""
     listings = {}
     for key in free_keys(provider, requested):
-        if current_candidate(key, listings):
-            return run_probe(key)
+        row = CATALOG.models[key]
+        probe = CATALOG.providers[row["provider"]]["probe"]
+        if probe["adapter"] == "opencode":
+            # The legacy entry point performs the Paseo directory check once;
+            # the OpenCode probe itself only validates its isolated live config.
+            host = CATALOG.hosts(row["provider"])[0]
+            if host not in listings:
+                listings[host] = paseo_models(host)
+            if len([m for m in listings[host] if isinstance(m, dict) and m.get("id") == row["id"]]) != 1:
+                continue
+            attempt = verified_candidate(probe["agent"], row["id"], listings)
+        else:
+            if not current_candidate(key, listings):
+                continue
+            attempt = run_probe(key)
+        return attempt
     return {"eligible": False, "reason": "no-zero-rate-model"}
+
+
+def gift_rate_offered(row):
+    """The live gift directory must advertise exactly the non-cash 0.10x rate."""
+    rates = [suffix or prefix for suffix, prefix in RATE.findall(row.get("description") or "")]
+    if len(rates) != 1:
+        return False
+    return rates[0] == "0.10"
 
 
 def gift_listing(key, listings=None):
@@ -361,10 +400,12 @@ def gift_listing(key, listings=None):
         listings[cli] = qoder_models(cli)
     rows = [m for m in listings[cli] if isinstance(m, dict)
             and (m.get("modelId") == row["id"] or m.get("name") == row["cliName"])]
-    return len(rows) == 1 and rows[0].get("modelId") == row["id"] and rows[0].get("name") == row["cliName"]
+    return (len(rows) == 1 and rows[0].get("modelId") == row["id"]
+            and rows[0].get("name") == row["cliName"]
+            and gift_rate_offered(rows[0]))
 
 
-def gift_run_probe(key, stamp=None):
+def gift_run_probe(key, stamp=None, timeout=45):
     """Probe one gift model on the slot that is effective when the call starts."""
     row = CATALOG.models[key]
     probe = CATALOG.providers[row["provider"]]["probe"]
@@ -376,7 +417,7 @@ def gift_run_probe(key, stamp=None):
     if not gift_credits.may_probe(launch):
         return {"eligible": False, "reason": "gift-slot-not-authorized", "creditSource": "gift"}
     try:
-        data = answer(probe, cli_name, nonce)
+        data = answer(probe, cli_name, nonce) if timeout == 45 else answer(probe, cli_name, nonce, timeout=timeout)
     except ProbeFailure as exc:
         gift_credits.observe(exc.diagnostic, "probe", launch)
         attempt = {"eligible": False, "reason": probe_reason(exc.diagnostic), "creditSource": "gift"}
@@ -441,16 +482,43 @@ def gift_cached(root, key, stamp, check, now=None):
         return result
 
 
-def gift_pool(provider, requested=None):
-    listings = {}
+class GiftAdmissionContext:
+    """One route's shared CLI directory and monotonic wait budget."""
+
+    def __init__(self, deadline=None):
+        self.deadline = time.monotonic() + 90 if deadline is None else deadline
+        self.listings = {}
+
+
+_DEFAULT_GIFT_CONTEXT = None
+
+
+def gift_context(context=None):
+    """Backward-compatible shared context for route loops using the old signature.
+
+    A completed/expired window starts a fresh one. The route may pass an explicit
+    context to isolate concurrent batches.
+    """
+    global _DEFAULT_GIFT_CONTEXT
+    if context is not None:
+        return context
+    if _DEFAULT_GIFT_CONTEXT is None or time.monotonic() >= _DEFAULT_GIFT_CONTEXT.deadline:
+        _DEFAULT_GIFT_CONTEXT = GiftAdmissionContext()
+    return _DEFAULT_GIFT_CONTEXT
+
+
+def gift_pool(provider, requested=None, deadline=None):
+    """Compatibility loop over verified_gift, sharing one directory and budget."""
+    context = GiftAdmissionContext(deadline=deadline)
+    last = {"eligible": False, "reason": "no-gift-model", "creditSource": "gift"}
     for key in gift_keys(provider, requested):
-        try:
-            offered = gift_listing(key, listings)
-        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
-            offered = False
-        if offered:
-            return gift_run_probe(key)
-    return {"eligible": False, "reason": "no-gift-model", "creditSource": "gift"}
+        row = CATALOG.models[key]
+        last = verified_gift(CATALOG.providers[row["provider"]]["probe"]["agent"], row["id"], context,
+                             use_cache=False)
+        if last.get("eligible") or last.get("reason") in {
+                "qoder-gift-credits-exhausted", "gift-slot-not-authorized"}:
+            return last
+    return last
 
 
 def account_action(agent, args, diagnostic=""):
@@ -535,17 +603,52 @@ def check_candidate(key, agent, account, allow_switch=True):
         return {"eligible": False, "reason": type(exc).__name__}
 
 
+SAFE_TRACE_FIELDS = frozenset({"status", "probes", "modelIdentity", "creditSource", "grantTrigger", "elapsedMs"})
+SAFE_CANDIDATE_FIELDS = frozenset({
+    "stage", "model", "thinking", "thinkingSource", "eligible", "cached", "reason",
+    "skipped", "account_action", "accountAction", "probeAttempts", "cooldownSeconds", "cacheRemaining",
+    "elapsedMs", "recent", "recentProbe",
+})
+SAFE_RECENT_FIELDS = frozenset({
+    "window", "count", "successes", "successRate", "avgDurationMs", "lastDurationMs",
+})
+SAFE_GRANT_TRIGGERS = frozenset({"post-free", "codex-exhausted"})
+
+
+def safe_candidate(item):
+    row = {key: item[key] for key in SAFE_CANDIDATE_FIELDS if key in item}
+    for field in ("recent", "recentProbe"):
+        recent = item.get(field)
+        if isinstance(recent, dict):
+            row[field] = {key: recent[key] for key in SAFE_RECENT_FIELDS if key in recent}
+    return row
+
+
+def safe_trace(trace):
+    if not isinstance(trace, dict):
+        return {}
+    row = {key: trace[key] for key in SAFE_TRACE_FIELDS if key in trace}
+    candidates = trace.get("candidates")
+    if isinstance(candidates, list):
+        row["candidates"] = [safe_candidate(item) for item in candidates[:32] if isinstance(item, dict)]
+    return row
+
+
 def record_decision(result, task, trace):
     now = datetime.now(timezone.utc)
     identifier = str(uuid4())
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     directory = state / "rift-dispatch" / "decisions" / now.strftime("%Y-%m")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    evidence = safe_trace(trace)
     row = {"decisionId": identifier, "at": now.isoformat(), "catalogVersion": CATALOG.data["version"],
            "catalogFingerprint": CATALOG.fingerprint, "task": task, "scope": result.get("scope", "no-wallet"),
            "action": result["action"], "channel": result["action"],
            "provider": result.get("provider"), "settings": result.get("settings") or {},
-           "tier": result.get("tier"), "free": trace}
+           "tier": result.get("tier"), "free": evidence,
+           "selected": result["action"] in {"native-subagent", "create-child", "run-script"}}
+    if result.get("grantTrigger") in SAFE_GRANT_TRIGGERS and evidence.get("candidates"):
+        row["grantTrigger"] = result["grantTrigger"]
     if result.get("labels"):
         row["labels"] = result["labels"]
     if result.get("fallbackReason"):
@@ -627,7 +730,7 @@ def main():
     return 2 if result.get("eligible") is False else 0
 
 
-def verified_gift(agent, model):
+def verified_gift(agent, model, context=None, use_cache=True):
     """Admit the gift model only with a live receipt from an authorized slot.
 
     The live catalog decides whether the model is offered at all, so no other
@@ -643,19 +746,23 @@ def verified_gift(agent, model):
     if not gift_credits.may_probe(stamp):
         return {"eligible": False, "reason": "gift-slot-not-authorized", "creditSource": "gift"}
     root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "rift-dispatch" / "gifts"
+    context = gift_context(context)
 
     def check():
+        left = context.deadline - time.monotonic()
+        if left <= 0:
+            return {"eligible": False, "reason": "gift-probe-budget-exhausted", "creditSource": "gift"}
         try:
-            offered = gift_listing(key)
+            offered = gift_listing(key, context.listings)
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
             return {"eligible": False, "reason": "gift-catalog-unavailable", "creditSource": "gift"}
         if not offered:
             return {"eligible": False, "reason": "gift-model-not-offered", "creditSource": "gift"}
-        result = gift_run_probe(key, stamp)
+        result = gift_run_probe(key, stamp, timeout=min(45, left))
         result["provider"] = CATALOG.hosts(CATALOG.models[key]["provider"])[0]
         return result
 
-    return gift_cached(root, key, stamp, check)
+    return gift_cached(root, key, stamp, check) if use_cache else check()
 
 
 def verified_candidate(agent, model, listings=None):
@@ -663,6 +770,25 @@ def verified_candidate(agent, model, listings=None):
     if len(keys) != 1:
         return {"eligible": False, "reason": "unknown-free-model"}
     key = keys[0]
+    row = CATALOG.models[key]
+    probe = CATALOG.providers[row["provider"]]["probe"]
+    if probe["adapter"] == "opencode":
+        try:
+            host = current_candidate(key, listings if listings is not None else {})
+            if not host:
+                return {"eligible": False, "reason": "no-zero-rate-model"}
+            if opencode_probe is None:
+                raise ValueError("OpenCode probe module is unavailable")
+            result = opencode_probe.probe(row["id"])
+            if not isinstance(result, dict):
+                return {"eligible": False, "reason": "answer-model-or-billing-unverified", "provider": host}
+            if result.get("eligible") is True and result.get("model") != row["id"]:
+                return {"eligible": False, "reason": "answer-model-or-billing-unverified", "provider": host}
+            return dict(result, provider=host, probeAttempts=0 if result.get("cached") else 1)
+        except ProbeFailure as exc:
+            return {"eligible": False, "reason": probe_reason(exc.diagnostic), "provider": host}
+        except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
+            return {"eligible": False, "reason": type(exc).__name__, "provider": host}
     try:
         host = current_candidate(key, listings if listings is not None else {})
         if not host:

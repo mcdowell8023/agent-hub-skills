@@ -73,7 +73,7 @@ class PolicyCatalogTests(unittest.TestCase):
             answer.assert_not_called()
 
     def test_gift_probe_requires_identity_but_accepts_positive_credits(self):
-        live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"}]
+        live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
         for actual, allowed in [(None, False), ("unknown", False), ("GLM-5.3-Flash", True)]:
             def reply(provider, cli, nonce):
                 return {"result": nonce, "total_credits": 7, "modelUsage": {actual: {}} if actual else {}}
@@ -199,7 +199,8 @@ class PolicyCatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Catalog(data)
             data["freePool"].pop(0)
-        self.assertEqual(CATALOG.free, ["buddy-free"])
+        self.assertEqual(CATALOG.free[0], "buddy-free")
+        self.assertGreater(len(CATALOG.free), 1)
 
     def test_rate_parser_rejects_ambiguous_malformed_and_conflicting_prices(self):
         for text in ["1e0x Credit", "-0x Credit", "0x Credit / 1x Credit"]:
@@ -298,3 +299,136 @@ class PolicyCatalogTests(unittest.TestCase):
                         "--work-item", "T-1", "--model", model]
                 out = routing.route(args, lambda *a: self.fail())
                 self.assertEqual(out["reason"], "requested-model-quota-exhausted")
+
+    def test_opencode_free_order_task_policy_and_public_only_metadata(self):
+        from dispatch_catalog import CATALOG
+        expected = [
+            "buddy-free",
+            "opencode-muse-ember",
+            "opencode-subq-savant",
+            "opencode-flint",
+            "opencode-tidepool",
+            "opencode-hy4",
+            "opencode-iceman",
+            "opencode-deepseek",
+            "opencode-super-vl",
+            "opencode-mimo",
+            "opencode-lightning",
+            "opencode-big-pickle",
+            "openrouter-lightning",
+            "openrouter-super-vl",
+        ]
+        self.assertEqual(CATALOG.free, expected)
+        provider = CATALOG.providers["opencode"]
+        self.assertEqual(provider["billing"], "free")
+        self.assertEqual(provider["probe"], {"agent": "opencode", "cli": "opencode", "adapter": "opencode"})
+        for key in expected[1:]:
+            row = CATALOG.models[key]
+            self.assertEqual(row["provider"], "opencode")
+            self.assertEqual(row["usage"], "free")
+            self.assertEqual(CATALOG.spec(key), "opencode/" + row["id"])
+            self.assertEqual(CATALOG.find(row["id"]), key)
+            self.assertEqual(CATALOG.find(CATALOG.spec(key)), key)
+            self.assertNotIn("/", key)
+        for key in ("opencode-hy4", "opencode-deepseek"):
+            self.assertFalse(CATALOG.models[key].get("publicOnly", False))
+        for key in expected[1:]:
+            if key not in ("opencode-hy4", "opencode-deepseek"):
+                self.assertIs(CATALOG.models[key].get("publicOnly"), True, key)
+        lightning = CATALOG.models["opencode-lightning"]
+        super_vl = CATALOG.models["opencode-super-vl"]
+        self.assertIn("development", lightning["exceptTasks"])
+        self.assertNotIn("development", super_vl["exceptTasks"])
+        self.assertIn("complex", super_vl["exceptTasks"])
+        self.assertEqual(CATALOG.spec("opencode-hy4"), "opencode/opencode/hy4-flash-free")
+        self.assertEqual(CATALOG.spec("openrouter-lightning"),
+                         "opencode/openrouter-verified/nvidia/nemotron-3.5-lightning:free")
+
+    def test_opencode_ids_use_strict_free_shapes_and_free_membership(self):
+        from dispatch_catalog import CATALOG, Catalog
+        invalid = [
+            "opencode/../evil-free",
+            "opencode/auto:free",
+            "opencode/hy4-flash",
+            "opencode/foo-free/extra",
+            "opencode/FOO-free",
+            "openrouter-verified/nvidia/foo",
+            "openrouter-verified/nvidia/foo:free?x=1",
+            "openrouter-verified/nvidia/foo/bar:free",
+            "openrouter-verified//foo:free",
+        ]
+        for model_id in invalid:
+            with self.subTest(model_id=model_id):
+                data = copy.deepcopy(CATALOG.data)
+                data["models"]["opencode-hy4"]["id"] = model_id
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["opencode-outside"] = {
+            "provider": "opencode", "id": "opencode/outside-free", "usage": "free",
+            "publicOnly": True,
+        }
+        with self.assertRaises(ValueError):
+            Catalog(data)
+
+    def test_new_opencode_models_fail_closed_on_public_policy(self):
+        from dispatch_catalog import CATALOG, Catalog
+        base = {"provider": "opencode", "id": "opencode/new-model-free", "usage": "free"}
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["opencode-new"] = dict(base)
+        data["freePool"].append("opencode-new")
+        with self.assertRaises(ValueError):
+            Catalog(data)
+        data["models"]["opencode-new"]["publicOnly"] = False
+        with self.assertRaises(ValueError):
+            Catalog(data)
+        data["models"]["opencode-new"]["publicOnly"] = True
+        self.assertIn("opencode-new", Catalog(data).free)
+
+    def test_new_curated_free_model_only_needs_a_catalog_entry(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["openrouter-acme"] = {
+            "provider": "opencode",
+            "id": "openrouter-verified/acme/new-model:free",
+            "usage": "free",
+            "publicOnly": True,
+            "name": "Acme New Model Free",
+            "limit": {"context": 12345, "output": 678},
+        }
+        data["freePool"].append("openrouter-acme")
+        catalog = Catalog(data)
+        self.assertEqual(catalog.find("openrouter-verified/acme/new-model:free"), "openrouter-acme")
+        self.assertEqual(catalog.spec("openrouter-acme"),
+                         "opencode/openrouter-verified/acme/new-model:free")
+        self.assertIsNone(catalog.find("new-model:free"))
+        self.assertIsNone(catalog.find("acme/new-model:free"))
+
+    def test_gift_pool_has_five_ordered_qoder_models_and_keeps_default(self):
+        from dispatch_catalog import CATALOG
+        expected = [
+            ("qoder-glm", "gfmodel", "GLM-5.3-Flash"),
+            ("qoder-deepseek", "dfmodel", "DeepSeek-Flash"),
+            ("qoder-minimax", "mmodel", "MiniMax-M3.1-Flash"),
+            ("qoder-flash", "qfmodel", "Qwen3.8-Flash"),
+            ("qoder-mimo", "xmodel", "MiMo-V2.6-Pro"),
+        ]
+        self.assertEqual(CATALOG.gift, [row[0] for row in expected])
+        for key, model_id, cli_name in expected:
+            row = CATALOG.models[key]
+            self.assertEqual((row["provider"], row["id"], row["cliName"]),
+                             ("qoderclicn", model_id, cli_name))
+            self.assertEqual(row["usage"], "gift")
+            self.assertEqual(row["creditSource"], "gift")
+        self.assertEqual(CATALOG.providers["qoderclicn"]["sessionDefault"], "qoder-glm")
+        self.assertNotIn("qoder-max", CATALOG.gift)
+
+    def test_catalog_rejects_invalid_opencode_metadata(self):
+        from dispatch_catalog import CATALOG, Catalog
+        for field, value in (("publicOnly", "yes"), ("id", "hy4-flash-free"),
+                             ("exceptTasks", ["unknown-task"])):
+            with self.subTest(field=field):
+                data = copy.deepcopy(CATALOG.data)
+                data["models"]["opencode-hy4"][field] = value
+                with self.assertRaises(ValueError):
+                    Catalog(data)

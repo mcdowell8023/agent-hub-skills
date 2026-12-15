@@ -1,10 +1,10 @@
 # 选模与维护
 
-`model-catalog.json` 是当前派发目录。列出实际模型、可选 provider、免费顺序和套餐层级，使用 `python3 scripts/dispatch_control.py catalog-check --list`。本页说明维护方法；价格、能力与现场对比见各次变更记录。
+`model-catalog.json` 是当前派发目录。列出实际模型、可选 provider、免费顺序和套餐层级，使用 `python3 scripts/dispatch_control.py catalog-check --list`。本页说明维护方法；价格、能力与现场对比见各次变更记录。下表中的厂商型号是带日期的选型参照，不是第二份目录；当前可派型号、顺序和 `publicOnly` 仍以机器目录与现场回执为准。
 
 ## 主脑选型
 
-这节只给 **Codex 主会话自己的型号和思考档** 作参考，和子任务的 `route` 是两件事。`route` 仍按目录、`freePool`、赠额与付费兜底决定分给执行席的 provider/型号/档位；本节不改那条链，也不授权 agent 自行换型号。用户已指定型号、会话已经在跑时，按现有型号继续，不自行改档或换型号。
+这节只给 **Codex 主会话自己的型号和思考档** 作参考，和子任务的 `route` 是两件事。`route` 仍按目录、`freePool`、赠额与付费兜底决定分给执行席的 provider/型号/档位；本节不改那条链，也不授权 agent 自行换型号。用户已指定型号、会话已经在跑时，按现有型号继续，不自行改档或换型号。团队与无人值守编排分别见 [rift-team](../rift-team/SKILL.md)、[rift-unattended](../rift-unattended/SKILL.md)。
 
 | 任务 | 主脑型号 / 思考档 |
 | --- | --- |
@@ -21,7 +21,7 @@
 |---|---|
 | 已有模型换成供应商的新型号 | 在 `models.<稳定键>` 一条记录中更新 `id`；厂商 CLI 名或原生宿主名称不同，再更新同一条的 `cliName` / `nativeId`。已有任务、档位按稳定键跟随。 |
 | 已有模型参加或退出限免、调整尝试先后 | 在 `freePool` 列表增删或移动稳定键。实际选用仍要求所用通道当场可用且满足零计费证据。严格免费池只放真正零积分的键。 |
-| 赠额模型进退或默认赠额型号 | 在 `giftPool` 增删稳定键，并给对应模型写 `creditSource: gift`。当前只放行 gfmodel；赠额路径是否可用另由本机生命周期状态决定，不靠目录开关。 |
+| 赠额模型进退或默认赠额型号 | 在 `giftPool` 增删稳定键，并给对应模型写 `creditSource: gift`。当前按目录顺序维护五个赠额候选；是否可用另由本机生命周期与现场 `0.10x Credit` 回执决定，不靠目录开关放行。 |
 | 更换同一供应商的本机 Paseo 注册入口 | 编辑其 `providers.<稳定键>` 的 `primaryHost` 和备选 `hosts`，验证新入口已在对应设备安装并登录。 |
 | 调整默认任务模型、套餐层级、Qoder 会话默认 | 分别修改 `tasks`、`personalTiers` / `personalOptional` 或 Qoder provider 的 `sessionDefault` 引用。 |
 | 接入现有兼容协议的新模型 | 在 `models` 登记一个键，按用途引用到所需的任务或候选列表。全新探活协议或认证格式还需要相应 adapter 和合同测试。 |
@@ -31,19 +31,28 @@
 在业务 worktree 改目录后，离线跑：
 ```bash
 python3 scripts/dispatch_control.py catalog-check --file model-catalog.json --list
-python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 提交、推送特性分支并更新维护 manifest 的 pin，再用仓库的 `scripts/sync-workflow-skills.py --execute` 在两端执行标准维护。更换已登记模型通常只产生一项业务配置变更，发布 pin 与验收记录用于版本追溯。CodeBuddy、Qoder 等 provider 本体、账号与权限由各宿主维护，新增真实服务端能力后需要在宿主完成对应安装或登录。
 
-## 免费池
+## 调度次序与准入
 
-自动派单运行 `route`，只读检查运行 `catalog-check --list`。以机器目录 `freePool` 的顺序和当次回执为准。下面是 **2026-12-13 的 Hub 候选与任务对照**，供选型和以后维护使用。当前接入自动探活的通道是 CodeBuddy 与 Qoder；OpenCode 自带通道和 OpenRouter 仍属手动候选。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
+自动派单运行 `route`，只读检查运行 `catalog-check --list`。个人与 WB 两个工作域都先检查适配的严格免费候选，以机器目录 `freePool` 的顺序和当次回执为准。
 
-免费候选与已授权赠额的思考档自适应。`--thinking` 请求档在该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行（型号不支持思考参数或默认档无效）就省略思考参数。付费兜底严格保留请求档位，不自适应。显式型号、零计费验证、授权、任务例外与只读审查的原有规则不变。
+1. 严格免费池：按目录顺序检查实时 provider、精确型号、模式、任务例外和思考档。CodeBuddy 要求现场零费率与零费用回执；OpenCode 要求现场精确 ID，并由隔离探活证明逐字读取 nonce 文件且每个 step 零 cost。
+2. Qoder 赠额：仅 `--pool auto` 或显式赠额型号进入，按 `giftPool` 顺序逐个探活；排队转下一型号，整批共享 90 秒等待预算并复用同一份 CLI 目录。
+3. Pi Step Plan：仅 WB 策略、`--pool auto`、非审查任务且存在精确 `step-plan-grant` 时，排在免费与赠额之后、其他付费兜底之前。
+4. 付费兜底：个人按目录套餐层级与显式约束选择；WB 按任务取允许的 Codex 型号。旧应急钱包仍需官方 Codex 耗尽证据与精确工作项授权。
+
+`--pool free` 在严格免费池后停止；`--pool paid` 跳过赠额和 Step Plan，但仍先试严格免费池。显式免费型号只试该型号；显式赠额型号只走赠额，不回退到其他 provider。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
+
+`publicOnly` 候选自动跳过。只有任务确属独立公开或已脱敏输入时，才显式加 `--public-input`；显式指定 publicOnly 型号但未确认时返回 `public-input-required`。该标志是人工确认，不替代脱敏检查，也不授权把公司、个人或客户资料交给公开端点。
+
+免费候选与已授权赠额的思考档自适应。`--thinking` 请求档在该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行（型号不支持思考参数或默认档无效）就省略思考参数。Step Plan 和付费兜底严格保留请求档位，不自适应。显式型号、零计费验证、授权、任务例外与只读审查的原有规则不变。
 
 ### OpenRouter 候选
 
-表中为供应商固定 ID。在已配置的 OpenCode 精选提供商中，完整名称使用 `openrouter-verified/` 加该 ID。Hub 测试要求模型实际调用 `read` 并逐字返回随机文件内容。同一型号的 OpenRouter 直连请求另行核对 `usage.cost=0`。各耗时为单次 OpenCode 用例。以 Hub 网络评估；Mac 从本机派单时另核可用性。
+表中为供应商固定 ID 与 2026-12-13 的 Hub 工具验证记录。在已配置的 OpenCode 精选提供商中，完整名称使用 `openrouter-verified/` 加该 ID；当前机器目录只把 Lightning 与 Super VL 纳入自动 `freePool`，其余行保留作选型参照。Hub 测试要求模型实际调用 `read` 并逐字返回随机文件内容。同一型号的 OpenRouter 直连请求另行核对 `usage.cost=0`。各耗时为单次 OpenCode 用例。以 Hub 网络评估；Mac 从本机派单时另核可用性。
 
 | OpenRouter ID | 日常模型参照与适合任务 | Hub 工具验证及选单状态 |
 |---|---|---|
@@ -56,7 +65,7 @@ Nano Omni 的 API 工具调用成功，OpenCode 读文件 50 秒未完成，暂�
 
 ### OpenCode 自带通道
 
-以 `opencode models --standalone` 和 `paseo provider models opencode --json` 中 **以 `opencode/` 开头的 ID** 为准。Hub 两个入口本次各列出以下 11 项。表中省略共同前缀，建议先从熟悉的同名模型选起，再按任务选专用候选。
+以 `opencode models --standalone` 和 `paseo provider models opencode --json` 中 **以 `opencode/` 开头的 ID** 为准。下表是 2026-12-13 的 Hub 候选与任务对照，表中省略共同前缀；当前这些稳定键已接入自动免费池，但仍是 `publicOnly`，只有独立公开或已脱敏任务才能显式 `--public-input` 使用。
 
 | OpenCode 自带 ID | 常用模型参照 | 优先尝试的任务 |
 |---|---|---|
@@ -71,7 +80,7 @@ Nano Omni 的 API 工具调用成功，OpenCode 读文件 50 秒未完成，暂�
 
 Hub 当天另以免登录、无其他 provider 的隔离 OpenCode 会话抽测三个自带入口。DeepSeek 和 HY4 返回免费用量已达上限，Flint 返回模型不可用。其余八项仅核到目录。遇到这些结果时跳过本次候选，按原决策树继续。OpenRouter 的零费用回执只属于对应 OpenRouter 请求。OpenCode 的限免期、限流和数据留存按型号分别核对；NVIDIA 免费试用端点要求避免提交机密或个人资料。[OpenCode 型号、价格与隐私条款](https://opencode.ai/docs/console/models/) · [SubQ 官方介绍](https://subq.ai/introducing-subq-savant) · [NVIDIA 免费端点条款](https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b:free)
 
-后续若要接入自动派发，按上文“最小修改”注册相应 provider、零费用核验与工具探活后，再维护 `freePool` 稳定键。目录或实测有变化时更新本节对应行，价格和顺序由机器目录及现场回执决定。
+OpenCode 自动探活使用隔离 HOME、配置和临时目录，禁用 MCP、插件、指令与额外工具，只允许读取合成 nonce 文件；必须实际调用 `read` 并逐字返回 nonce，所有 `step-finish` 明确零 cost。成功缓存 300 秒，普通失败 60 秒，超时或共享配额 300 秒；最近耗时记录最多 20 条，只含型号、耗时和完成标志，不含提示词。旧 `free-pool` 入口自己做一次 Paseo 目录校验，`route` 使用现场目录与缓存。
 
 ## 公司目录与个人目录
 
@@ -81,7 +90,29 @@ Hub 当天另以免登录、无其他 provider 的隔离 OpenCode 会话抽测�
 
 默认一档在型号或入口不兼容时，按目录顺序继续试同档。同档确实无可用才试二档，回执写实际档位和 fallbackReason。显式 --model、--tier 或 --thinking 不放宽付费约束。升级到更贵档位要在派单说明里写原因。WB 兜底、授权与个人应急钱包、审查隔离和免费优先边界保持原样。
 
-WB 应急例外绑定设备、工作项、确切的规范化目录、允许的钱包和工作/资料范围。只在当前账号的官方 Codex 限额返回明确耗尽证据、且同项授权匹配时使用个人订阅。一般 429、空输出、模型目录缺项或限额接口不可用都不能单独触发例外。没有具体事项授权时先给出缺项；仍有脚本、已排队构建或独立在途任务时可继续推进。工作项结项时撤销本地授权。授权期限可额外设定，跨机接手时只在用户原授权覆盖两端的前提下，分别按对应目录登记。额度按机器当前账户读取。
+### Pi Step Plan 独立授权
+
+Pi Step Plan 是免费与赠额之后的已授权优先级，不是旧应急钱包，也不要求 Codex 耗尽。使用独立 `budget step-plan-grant`，状态在 `XDG_STATE_HOME/rift-dispatch/step-plan-grants/`。
+
+```bash
+# 会话授权：省略 --work-item，--cwd 必须是 WB 根；绑定当前 Paseo 会话、工作区和范围
+python3 scripts/dispatch_control.py budget step-plan-grant \
+  --cwd "$WB_ROOT" --scope "$approved_scope" --user-approved
+
+# 工作项授权：精确工作项 + 精确任务目录
+python3 scripts/dispatch_control.py budget step-plan-grant \
+  --work-item "$item" --cwd "$task_dir" --scope "$approved_scope" --user-approved
+
+# 撤销对应授权
+python3 scripts/dispatch_control.py budget step-plan-revoke --cwd "$WB_ROOT"
+python3 scripts/dispatch_control.py budget step-plan-revoke --work-item "$item" --cwd "$task_dir"
+```
+
+会话授权只覆盖同一 Paseo 工作区及其子会话；工作项授权只覆盖精确工作项和规范化目录。授权绑定本机、用户、会话/工作项与范围，不扩到其他账号、工作区或工作项。`--expires-at` 可设置更早到期，结项或验收结束及时撤销。Step Plan 命中回执带 `priority:"step-plan"`、`stepPlanWorkspaceId` 与 `grantTrigger:"post-free"`；审查任务和 `--pool paid` 明确拒绝。授权只写本机私有状态，不把真实工作项 ID、范围原文或账号资料提交到仓库。
+
+### WB 旧应急例外
+
+旧应急例外绑定设备、工作项、确切的规范化目录、允许的钱包和工作/资料范围。只在当前账号的官方 Codex 限额返回明确耗尽证据、且同项授权匹配时使用个人订阅。一般 429、空输出、模型目录缺项或限额接口不可用都不能单独触发例外。没有具体事项授权时先给出缺项；仍有脚本、已排队构建或独立在途任务时可继续推进。工作项结项时撤销本地授权。授权期限可额外设定，跨机接手时只在用户原授权覆盖两端的前提下，分别按对应目录登记。额度按机器当前账户读取。
 
 ```bash
 # 只读
@@ -123,15 +154,16 @@ rsw status <agent> --json     # 读当前生效槽与全部登记槽
 
 Qoder 的 Credits 是赠送的：消耗积分，没有现金支出。机器目录用 `creditSource: gift` 标记这类模型，`freePool` 和 `giftPool` 分开列。`--pool free` 与 `free-pool` 只走 `freePool`，回执要求正积分严格为零；赠额回执核对模型身份与没有现金扣费，接受正积分，不把积分写成 0。
 
-自动调度的顺序是严格免费、赠额、原有付费兜底。`--pool auto` 在严格免费未命中后，可用本机已授权的赠额 gfmodel（GLM-5.3-Flash），个人范围和工作区范围都支持。`--pool free` 仍只认零计费，`--pool paid` 不走赠额；显式 `--model` 指向 gfmodel 时只走赠额这条路径，授权不对就返回阻塞，不回退成零积分或别的 provider。
+自动调度的顺序是严格免费、赠额、已登记 Step Plan、原有付费兜底。`--pool auto` 在严格免费未命中后，按 `giftPool` 顺序尝试本机已授权赠额，个人范围和工作区范围都支持。`--pool free` 仍只认零计费，`--pool paid` 不走赠额；显式 `--model` 指向赠额型号时只走赠额这条路径，授权不对就返回阻塞，不回退成零积分或别的 provider。
 
-赠额路径要同时满足：本机已用 `qoder-gift enable` 登记用户对现有赠额的明确授权、没有过期、没有退役、候选是 gfmodel。
+赠额路径要同时满足：本机已用 `qoder-gift enable` 登记用户对现有赠额的明确授权、没有过期、没有退役、当前账号已授权；候选是 `giftPool` 成员，现场目录精确命中 `modelId` 与 `cliName`，描述恰好为 `0.10x Credit`。不使用 `max` 子串过滤，`MiniMax-M3.1-Flash` 不会被误杀。回执必须披露有限且非负的 `total_credits`，实名型号匹配，现金费用为零。
 
 - **登记即授权，余额靠现场**：enable 当场读取 rsw 登记的全部有名 Qoder 槽，为有稳定身份的槽各存一枚单向指纹。rsw 快照的到期字段不参与判断；快照显示过期但原生 CLI 仍在服务的槽照样冻结。重复 enable 不再加入新槽。授权范围不会因为探活或换进程而扩大。
 - **只授权当前账号**：`enable --current-slot-only` 只冻结运行时当前生效、且有稳定身份的那个账号，其余已登记槽不进授权范围；当前槽没有稳定身份时命令报缺项并退出，不会默认改成全体。两种模式都遵守同一条边界：已有冻结授权之上不再加槽。
 - **授权跟着账号走，不跟槽名走**：指纹取槽的稳定身份，优先 `identity.uid`，没有 uid 时退到 `identity.username`，只存单向摘要，不落原值。同一账号刷新凭据（`fingerprint`、`generation` 变化）指纹不变，授权继续有效；同名槽改绑到别人账号，指纹随之改变，**不沿用原授权**，余额未知就不探活、不扣费。缺稳定身份的槽一律不授权、不探活，只在 `qoder-gift status` 的 `unidentifiedSlots` 里计数说明。赠额的启动归因用这套账号指纹，与 `dispatch_accounts` 的 name-only stamp 相互独立；后者只服务旧的 rsw 恢复流程。
 - **耗尽信号要有归属**：只有明确归属本账号的赠送/附加余额用光才算耗尽。官方 [CLI 用量说明](https://docs.qoder.cn/cli/usage) 的 `/usage` 报告（`Plan Credits Used 0/0, Add-on Credits Used 1/600`）是用量，不是耗尽；普通 429、排队、单窗限流、套餐额度、充值来源不明也不算；明确否定（`gift credits are not exhausted`、赠额未耗尽）同样不算。归属靠调用开始时读到的账号指纹判定，事后不回头认当前槽；状态里只留原因码，不写原始报错原文。
-- **探活有边界**：未授权或已耗尽的槽不探活；live CLI 必须确实提供 gfmodel/GLM-5.3-Flash，否则不拿别的型号顶替；一次探活只发一次请求，回执按启动槽与型号短时复用，退役高于缓存。
+- **探活有边界**：未授权或已耗尽的槽不探活；live CLI 必须精确提供目标 ID 与 CLI 名，否则不拿别的型号顶替。一次探活只发一次请求，回执按启动槽与型号短时复用，退役高于缓存。整批共享 90 秒等待预算并复用同一份 CLI 目录，排队转下一型号，不按 45 秒乘五累积。
+- **真实队列才早退**：只从当前进程族精确匹配的 `~/.qoder-cn/logs/runs/*-p<PID>/qodercli.log` 或结构化 CLI 流中的 `isQueued:true` 识别队列，读取服务端等待时间后早退并终止进程组。普通超时、本地 `queued`/`logs/latest` 或其他 PID 不误判为排队。
 - **全部已授权槽耗尽才永久退役**：初次槽耗尽但其余获准槽未尽时保留可用候选，不切到未授权或已耗尽的槽。
 
 没有可靠余额接口时，不依据普通 `/usage` 余额判断赠额是否还有：普通余额不等于购买授权。赠额耗尽后不自动充值、不买订阅、不换人账号续用。
@@ -155,23 +187,26 @@ python3 scripts/dispatch_control.py qoder-gift exhaust --evidence "供应商机�
 python3 scripts/dispatch_control.py qoder-gift disable
 ```
 
-退役是持久状态，`route` 在新任务入口、显式 gfmodel、会话默认注入和探活前都重新读它，旧缓存不能放行。`enable` 在已退役后拒绝；`exhaust` 可重复，幂等。
+退役是持久状态，`route` 在新任务入口、显式赠额、会话默认注入和探活前都重新读它，旧缓存不能放行。`enable` 在已退役后拒绝；`exhaust` 可重复，幂等。
 
 本机状态格式为 v2（按账号指纹冻结）。旧的本机状态是按槽名冻结的，指纹无法与账号指纹比对，读作「未配置」，需要用户重新授权启用；旧状态里的**退役结论继续有效**，不会被顺带清掉。
 
-Qoder ACP 的会话默认型号 gfmodel 只在本机赠额路径已授权且未退役时才注入；未授权时 Qoder 会话不锁定赠额型号，改用 CLI 自己的默认；命令里显式写出的型号始终保留。
+Qoder ACP 的会话默认型号只在赠额路径已启用且未退役时注入目录中的 `sessionDefault`；未授权时 Qoder 会话不锁定赠额型号，改用 CLI 自己的默认；命令里显式写出的 `-m`、`--model`、`--model=` 始终保留，不会把其他赠额型号重置为默认型号。
 
 Qoder ACP 同样按这个状态走：已退役时在拉起子进程之前就拒绝启动；已行的会话在收到下一个新 prompt 时重读状态，明确报错并保留在途请求；非 Qoder 的错误不写 Qoder 状态；最后一次耗尽之后不再切换账号。真正的服务端额度、账号和凭据由各宿主按原边界维护，这里只维护派发器的本机开关与观察结果。
 
 ### 真实入口与并发
 
 - 真实入口是本节命令：`dispatch_control.py route --pool auto ...` 决定通道并落一份决策留证（`XDG_STATE_HOME/rift-dispatch/decisions/<年-月>/<decisionId>.json`，0600），`qoder-gift status/enable/exhaust/disable` 维护本机生命周期，`rsw list/use/status` 管账号槽。
-- 决策留证记下通道、provider、层级、赠额来源和免费探活轨迹，赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`，付费兜底回执同样带轨迹（状态 `paid-fallback`）。轨迹逐候选记录实际思考档与来源（请求档 / 型号默认档 / 省略）、跳过原因码、缓存命中与冷却时长，只落安全原因码（如 `model-queued`、`probe-timeout`、`thinking-not-supported`），不写原始报错或敏感字段。
-- 免费与赠额回执按账号/启动槽与型号加锁复用，同一目标上的并发派单只发一次真实请求。复用 TTL 按探测完成时刻起算，明确排队或探活超时（45s）冷却至少 300 秒（`isQueued:false` 不算排队），队列冷却取服务端 `retryAfterSeconds` 与 300 秒的较大值，其他失败只短缓存。服务端给出更晚的 reset 时刻时以服务端为准，缓存命中回报剩余秒数（`cacheRemaining`）。回执只选自己型号，`eligible` 为真且 model 严格匹配，错型号不选。排队不当余额耗尽，账号切换按启动槽隔离，退役仍高于缓存。生命周期写入用独占锁，槽标记互不覆盖，决策留证按次分文件互不串写。
+- 决策留证记下通道、provider、层级、赠额来源、`selected`、白名单 `grantTrigger`、`elapsedMs` 和免费探活轨迹。赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`，付费兜底回执同样带轨迹（状态 `paid-fallback`）。`grantTrigger` 只接受 `post-free` 或 `codex-exhausted`，且轨迹必须已有脱敏 `candidates` 证据；当前 Step Plan 路径写 `post-free`。
+- 轨迹逐候选记录实际思考档与来源（请求档 / 型号默认档 / 省略）、跳过原因码、缓存命中、冷却时长、`elapsedMs` 与 `recent` 近期成功率/耗时摘要（兼容字段 `recentProbe`）。`recent` 由 `workflow_route` 通过白名单统计构造，只含 window、count、successes、successRate、avgDurationMs、lastDurationMs。原因码覆盖 OpenCode 诊断白名单，不写原始报错或敏感字段。
+- 免费与赠额回执按账号/启动槽与型号加锁复用，同一目标上的并发派单只发一次真实请求。复用 TTL 按探测完成时刻起算：免费成功 300 秒、普通失败 60 秒；赠额成功 120 秒、普通失败 30 秒；明确排队或探活超时（45s）冷却至少 300 秒（`isQueued:false` 不算排队），队列冷却取服务端 `retryAfterSeconds` 与 300 秒的较大值。服务端给出更晚的 reset 时刻时以服务端为准，缓存命中回报剩余秒数（`cacheRemaining`）。回执只选自己型号，`eligible` 为真且 model 严格匹配，错型号不选。排队不当余额耗尽，账号切换按启动槽隔离，退役仍高于缓存。生命周期写入用独占锁，槽标记互不覆盖，决策留证按次分文件互不串写。
 
 ## 通道、权限与核对
 
-路由成功后，主会话保存 `decisionId`，使用返回的通道发单并记录实际子任务 ID。原生同族开发、独立审查和跨宿主派发共用这一先决顺序。审查始终走 `--task review` 的 Paseo `create-child`，检查独立性和冻结版本，不复用原生通道；Paseo 子会话用 `check-child` 回读归属及权限，原生子任务用父宿主回读。派发器能为从此入口作出的选择留证，宿主的底层原生工具仍可被直接调用，核对时把缺少事前回执的派发单独列出。
+路由成功后，主会话保存 `decisionId`，使用返回的通道发单并记录实际子任务 ID。仅同族开发（Codex→Codex、Claude Code→Claude）使用 `native-subagent` 的宿主工具与参数，并继承父权限；`permission:"inherit"` 不额外扩权。审查始终走 `--task review` 的 Paseo `create-child`，检查独立性和冻结版本，不复用原生通道；跨宿主开发也走 `create-child`。Paseo 子会话用 `check-child` 回读归属、provider、型号、模式、思考档与待审批事件，原生子任务用父宿主回读。派发器能为从此入口作出的选择留证，宿主的底层原生工具仍可被直接调用，核对时把缺少事前回执的派发单独列出。
+
+`check-child --id <ID> --decision <决定 JSON> --parent <父 ID>` 可直接读落盘决定（含 `action`/`settings`）；旧决定缺字段返回 `invalid-decision` 明确原因，不当作通过。它把预期/实际 provider、型号、模式、思考档、动作与 `matched` 单独追加到 `XDG_STATE_HOME/rift-dispatch/child-receipts/<年-月>.jsonl`，不写原始 prompt，也不把 `running` 记成任务成功。原生子会话不能用该命令观察，改用父宿主工具。
 
 完成订阅只用于需要等结果的父子续派：`existing --target <完整 UUID> --delegate`，且必须同机、核实父子关系、尚未订阅才开启；跨机（`--remote`）不自动订阅，平级、向上（子向父）回报和旧运行时回报一律关闭完成通知。旧会话没有 `rift_send_agent_prompt` 时，回报走宿主现成方式，并显式关闭回报用的完成订阅，不能默认留着等通知。
 
@@ -189,7 +224,7 @@ python3 ~/.local/lib/rift-usage/current/dispatch_stats.py record-outcome \
   [--tokens <N> 或 --thread-id <CodexThreadID>]
 ```
 
-- `--task` 是同一交付内固定复用的非敏感代号，用来把多次记录归到同一件事；不写真实提示、客户名、邮箱、号码或其他 PII。代号示例：`usage-guard-1214`。
+- `--task` 是同一交付内固定复用的非敏感代号，用来把多次记录归到同一件事；不写真实提示、客户名、邮箱、号码、真实工作项 ID 或其他 PII。代号示例：`usage-guard-1214`。
 - `--tokens` 用于能读到用量的通道；Codex 原生子任务改用 `--thread-id` 对应线程，二选一，不把两者当同一字段。
 - 创建时把 `route` 回执里的 `labels['rift.decision']` 随子会话创建一起保留，先记 `pending`：
 

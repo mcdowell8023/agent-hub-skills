@@ -4,7 +4,13 @@ from functools import cache
 import hashlib
 import json
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
+
+
+OPENCODE_SELF_ID = re.compile(r"^opencode/[a-z0-9]+(?:[.-][a-z0-9]+)*-free$")
+OPENCODE_CURATED_ID = re.compile(
+    r"^openrouter-verified/[a-z0-9]+(?:[.-][a-z0-9]+)*/[a-z0-9]+(?:[.-][a-z0-9]+)*:free$")
 
 
 def require(condition, message):
@@ -44,6 +50,7 @@ class Catalog:
         self.gift = names(data.get("giftPool", []), "giftPool")
         self.families = {}
         self.by_name = {}
+        self.by_id = {}
         for provider, info in self.providers.items():
             require(info["billing"] in {"personal", "upstream", "free", "gift"}, f"invalid billing for {provider}")
             hosts = names(self.hosts(provider), "hosts")
@@ -65,7 +72,7 @@ class Catalog:
                             f"invalid plan endpoint URL for {provider}")
             if "probe" in info:
                 probe = info["probe"]
-                require(probe["adapter"] in {"codebuddy", "qoder-acp"}, "unsupported probe adapter")
+                require(probe["adapter"] in {"codebuddy", "qoder-acp", "opencode"}, "unsupported probe adapter")
                 require(isinstance(probe["cli"], str) and probe["cli"] and isinstance(probe["agent"], str)
                         and probe["agent"], f"invalid probe for {provider}")
                 aliases.extend({probe["agent"], probe["cli"]} - set(aliases))
@@ -84,6 +91,26 @@ class Catalog:
             usage = model["usage"]
             require(isinstance(key, str) and key and "/" not in key, f"invalid key: {key}")
             require(isinstance(model["id"], str) and model["id"], f"invalid id: {key}")
+            if provider == "opencode":
+                require(usage == "free" and key in self.free,
+                        f"opencode model outside free pool: {key}")
+                require(model["id"] == "opencode/big-pickle" or OPENCODE_SELF_ID.fullmatch(model["id"])
+                        or OPENCODE_CURATED_ID.fullmatch(model["id"]),
+                        f"invalid opencode model id: {key}")
+                require("publicOnly" in model, f"explicit publicOnly required: {key}")
+                if not model["publicOnly"]:
+                    require(model.get("retention") == "zero",
+                            f"non-public opencode model requires zero retention: {key}")
+                if "name" in model:
+                    require(isinstance(model["name"], str) and model["name"].strip(),
+                            f"invalid opencode display name: {key}")
+                if "limit" in model:
+                    limit = model["limit"]
+                    require(isinstance(limit, dict) and all(
+                        type(limit.get(field)) is int and limit[field] > 0 for field in ("context", "output")),
+                        f"invalid opencode limit: {key}")
+            if "publicOnly" in model:
+                require(isinstance(model["publicOnly"], bool), f"invalid publicOnly: {key}")
             require(usage in {"free", "gift", "personal", "upstream"} and (
                 (usage in {"free", "gift"} and "probe" in info)
                 or (usage not in {"free", "gift"} and usage == info["billing"])),
@@ -100,6 +127,8 @@ class Catalog:
             for alias in {model["id"], model.get("cliName", model["id"]), model.get("nativeId", model["id"])}:
                 require((provider, alias) not in self.by_name, f"ambiguous model: {provider}/{alias}")
                 self.by_name[provider, alias] = key
+            require(model["id"] not in self.by_id, f"ambiguous model id: {model['id']}")
+            self.by_id[model["id"]] = key
             require(set(names(model.get("exceptTasks", []), "exceptTasks")) <= self.tasks.keys(),
                     f"unknown task: {key}")
         for provider, info in self.providers.items():
@@ -150,12 +179,24 @@ class Catalog:
             return self.by_name.get((self.family(provider), value))
         if value in self.models:
             return value
+        if value in self.by_id:
+            return self.by_id[value]
         host, _, model = (value or "").partition("/")
         return self.by_name.get((self.family(host), model))
 
     def spec(self, key):
         model = self.models[key]
         return model["provider"] + "/" + model["id"]
+
+    def opencode(self, value):
+        """Resolve one full OpenCode free ID without introducing bare aliases."""
+        if not isinstance(value, str):
+            return None
+        key = self.find(value)
+        if key not in self.free:
+            return None
+        row = self.models[key]
+        return row if row["provider"] == "opencode" and row["id"] == value else None
 
 
 def load_catalog(path=None):

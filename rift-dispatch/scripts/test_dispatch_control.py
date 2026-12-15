@@ -68,19 +68,23 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(ctl.free_keys("qoder-cn"), [])
         self.assertNotIn("qoder-glm", ctl.CATALOG.free)
 
-    def test_gift_pool_prefers_glm_flash_without_claiming_zero_credits(self):
+    def test_verified_gift_prefers_glm_flash_without_claiming_zero_credits(self):
         catalog = [
-            {"modelId": "other", "name": "Other", "description": "赠额"},
-            {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"},
+            {"modelId": "other", "name": "Other", "description": "0.10x Credit"},
+            {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"},
         ]
         with patch.object(ctl, "qoder_models", return_value=catalog), \
                 patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
                 patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value="a" * 16), \
                 patch.object(ctl, "answer", side_effect=lambda provider, name, nonce:
                              {"result": nonce, "total_credits": 7, "modelUsage": {name: {}}}) as answer:
-            self.assertEqual(ctl.gift_pool("qoder-cn")["model"], "gfmodel")
-            self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
-            self.assertFalse(ctl.gift_pool("qoder-cn", "other")["eligible"])
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                context = ctl.GiftAdmissionContext()
+                self.assertEqual(ctl.verified_gift("qoder-cn", "gfmodel", context)["model"], "gfmodel")
+                self.assertEqual(answer.call_args.args[1], "GLM-5.3-Flash")
+                self.assertFalse(ctl.verified_gift("qoder-cn", "other", context)["eligible"])
+            answer.assert_called()
 
     def test_gift_receipt_accepts_positive_credits_but_rejects_cash(self):
         data = {"result": "RIFT_OK", "total_credits": 7, "modelUsage": {"GLM-5.3-Flash": {}}}
@@ -155,7 +159,7 @@ class GiftAdmissionTests(unittest.TestCase):
     """A gift probe only runs for an authorized slot, on the catalogued model."""
 
     STAMP = "a1b2c3d4e5f60718"
-    LIVE = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额"}]
+    LIVE = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
 
     @staticmethod
     def _reply(probe, model, nonce):
@@ -191,7 +195,7 @@ class GiftAdmissionTests(unittest.TestCase):
                     patch.object(ctl, "qoder_models", return_value=catalog), \
                     patch.object(ctl, "answer", side_effect=self._reply) as answer:
                 with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
-                    result = ctl.verified_gift("qoder-cn", "gfmodel")
+                    result = ctl.verified_gift("qoder-cn", "gfmodel", ctl.GiftAdmissionContext())
                 self.assertEqual(result["eligible"], allowed)
                 self.assertEqual(answer.call_count, 1 if allowed else 0)
                 if not allowed:
@@ -344,6 +348,217 @@ class DecisionFileAndDelegationTests(unittest.TestCase):
             self.assertFalse(json.loads(plain.stdout)["notifyOnFinish"])
             explicit = subprocess.run(cmd + ["--delegate"], capture_output=True, text=True, env=env)
             self.assertTrue(json.loads(explicit.stdout)["notifyOnFinish"])
+
+
+class OpencodeAdmissionTests(unittest.TestCase):
+    """OpenCode admission is catalog + live-directory strict, never description based."""
+
+    MODEL = "opencode/big-pickle"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        self.catalog = SimpleNamespace(
+            fingerprint="fixture", free=["open-free"], gift=[],
+            models={"open-free": {"provider": "opencode", "id": self.MODEL, "usage": "free"},
+                    "open-paid": {"provider": "opencode", "id": "opencode/paid", "usage": "personal"}},
+            providers={"opencode": {"probe": {"adapter": "opencode", "cli": "opencode", "agent": "opencode"}}},
+            hosts=lambda provider: [provider], family=lambda name: "opencode" if name == "opencode" else None,
+            find=lambda value, provider=None: "open-free" if value == self.MODEL else None)
+        self.patch_catalog = patch.object(ctl, "CATALOG", self.catalog)
+        self.patch_catalog.start()
+        self.addCleanup(self.patch_catalog.stop)
+
+    def test_full_model_id_goes_to_opencode_probe_without_description_or_account_lookup(self):
+        from unittest.mock import MagicMock
+        probe = MagicMock()
+        probe.probe.return_value = {"eligible": True, "model": self.MODEL,
+                                    "modelIdentity": "match", "reason": "verified-zero"}
+        with patch.object(ctl, "opencode_probe", probe, create=True), \
+                patch.object(ctl, "account_action") as account, \
+                patch.object(ctl, "qoder_models") as qoder:
+            result = ctl.verified_candidate("opencode", self.MODEL, {"opencode": [{"id": self.MODEL}]})
+        probe.probe.assert_called_once_with(self.MODEL)
+        account.assert_not_called()
+        qoder.assert_not_called()
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["provider"], "opencode")
+
+    def test_live_directory_requires_exact_unique_id_even_when_probe_would_pass(self):
+        from unittest.mock import MagicMock
+        for rows in ([], [{"id": "opencode/other"}], [{"id": self.MODEL}, {"id": self.MODEL}]):
+            with self.subTest(rows=rows), patch.object(ctl, "opencode_probe", MagicMock(), create=True) as probe:
+                result = ctl.verified_candidate("opencode", self.MODEL, {"opencode": rows})
+            self.assertFalse(result["eligible"])
+            self.assertEqual(result["reason"], "no-zero-rate-model")
+            probe.probe.assert_not_called()
+
+    def test_model_outside_free_pool_is_never_probed(self):
+        from unittest.mock import MagicMock
+        with patch.object(ctl, "opencode_probe", MagicMock(), create=True) as probe:
+            result = ctl.verified_candidate("opencode", "opencode/paid", {})
+        self.assertEqual(result["reason"], "unknown-free-model")
+        probe.probe.assert_not_called()
+
+    def test_legacy_free_pool_checks_the_directory_once_then_uses_admission(self):
+        with patch.object(ctl, "paseo_models", return_value=[{"id": self.MODEL}]) as listing, \
+                patch.object(ctl, "verified_candidate", return_value={"eligible": True}) as verify:
+            result = ctl.pool("opencode")
+        verify.assert_called_once_with("opencode", self.MODEL, {"opencode": [{"id": self.MODEL}]})
+        listing.assert_called_once_with("opencode")
+        self.assertTrue(result["eligible"])
+
+    def test_legacy_free_pool_rejects_a_missing_live_id_without_probing(self):
+        from unittest.mock import MagicMock
+        with patch.object(ctl, "paseo_models", return_value=[]), \
+                patch.object(ctl, "opencode_probe", MagicMock(), create=True) as probe:
+            result = ctl.pool("opencode")
+        self.assertFalse(result["eligible"])
+        probe.probe.assert_not_called()
+
+
+class GiftDirectoryTests(unittest.TestCase):
+    STAMP = "a1b2c3d4e5f60718"
+
+    def test_gift_listing_requires_exact_id_name_and_live_point_one_rate(self):
+        row = {"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "赠额 · 0.10x Credit"}
+        with patch.object(ctl, "qoder_models", return_value=[row]):
+            self.assertTrue(ctl.gift_listing("qoder-glm", {}))
+        for changed in (dict(row, description="赠额"), dict(row, description="0.00x Credit"),
+                        dict(row, description="0.1x Credit"), dict(row, modelId="other"),
+                        dict(row, name="Other"), dict(row, name="Qwen3.8-Max")):
+            with self.subTest(changed=changed), patch.object(ctl, "qoder_models", return_value=[changed]):
+                self.assertFalse(ctl.gift_listing("qoder-glm", {}))
+
+    def test_verified_gift_tries_another_exact_model_without_replaying_the_first(self):
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            served = "Other" if len(calls) == 1 else "Qwen3.8-Flash"
+            return {"result": nonce, "total_credits": 2, "modelUsage": {served: {}}}
+        rows = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"},
+                {"modelId": "qfmodel", "name": "Qwen3.8-Flash", "description": "0.10x Credit"}]
+        with patch.object(ctl.CATALOG, "gift", ["qoder-glm", "qoder-flash"]), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl, "qoder_models", return_value=rows), \
+                patch.object(ctl, "answer", side_effect=reply):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                context = ctl.GiftAdmissionContext()
+                first = ctl.verified_gift("qoder-cn", "gfmodel", context)
+                result = ctl.verified_gift("qoder-cn", "qfmodel", context)
+        self.assertFalse(first["eligible"])
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["model"], "qfmodel")
+        self.assertEqual(calls, ["GLM-5.3-Flash", "Qwen3.8-Flash"])
+
+    def test_verified_gift_never_probes_an_unauthorized_identity(self):
+        with patch.object(ctl.CATALOG, "gift", ["qoder-glm"]), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=False), \
+                patch.object(ctl, "qoder_models") as listing, patch.object(ctl, "answer") as answer:
+            result = ctl.verified_gift("qoder-cn", "gfmodel", ctl.GiftAdmissionContext())
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "gift-slot-not-authorized")
+        listing.assert_not_called()
+        answer.assert_not_called()
+
+    def test_expired_total_budget_never_spends_gift_credits(self):
+        with patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(ctl, "qoder_models") as listing, patch.object(ctl, "answer") as answer:
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                result = ctl.verified_gift("qoder-cn", "gfmodel", ctl.GiftAdmissionContext(deadline=0))
+        self.assertFalse(result["eligible"])
+        self.assertEqual(result["reason"], "gift-probe-budget-exhausted")
+        listing.assert_not_called()
+        answer.assert_not_called()
+
+    def test_real_five_model_route_shares_directory_and_queue_cooldown(self):
+        import workflow_route as route_module
+        keys = list(ctl.CATALOG.gift)
+        self.assertEqual(len(keys), 5)
+        self.assertIn("qoder-minimax", keys)
+        rows = [{"modelId": ctl.CATALOG.models[k]["id"], "name": ctl.CATALOG.models[k]["cliName"],
+                 "description": "0.10x Credit"} for k in keys]
+        calls = []
+        def reply(probe, model, nonce):
+            calls.append(model)
+            if len(calls) < len(keys):
+                raise ProbeFailure("RESOURCE_LIMIT isQueued=true retryAfterSeconds=60")
+            return {"result": nonce, "total_credits": 2, "modelUsage": {model: {}}}
+
+        def command(args, **kwargs):
+            if args[1].endswith("local-policy.py"):
+                return {}
+            if args[1:3] == ["provider", "ls"]:
+                return [{"provider": "qoderclicn", "status": "available", "modes": "Default"}]
+            if args[1:3] == ["provider", "models"]:
+                return [dict(row, id=row["modelId"]) for row in rows]
+            raise AssertionError(args)
+
+        context = ctl.GiftAdmissionContext()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
+                patch.object(ctl.gift_credits, "is_retired", return_value=False), \
+                patch.object(ctl.gift_credits, "current_slot_fingerprint", return_value=self.STAMP), \
+                patch.object(ctl.gift_credits, "may_probe", return_value=True), \
+                patch.object(route_module, "gift_active", return_value=True), \
+                patch.object(route_module, "gift_retired", return_value=False), \
+                patch.object(route_module, "json_command", side_effect=command), \
+                patch.object(ctl, "qoder_models", return_value=rows) as listing, \
+                patch.object(ctl, "answer", side_effect=reply):
+            result = route_module.route(["--cwd", tmp, "--task", "read", "--pool", "auto"],
+                                        lambda agent, model: {"eligible": False, "reason": "backoff"},
+                                        gift_probe=lambda agent, model: ctl.verified_gift(agent, model, context))
+            self.assertEqual(result["action"], "create-child")
+            self.assertEqual(result["provider"], "qoderclicn/" + ctl.CATALOG.models[keys[-1]]["id"])
+            self.assertEqual(calls, [ctl.CATALOG.models[k]["cliName"] for k in keys])
+            listing.assert_called_once_with("qoderclicn")
+            # Queued receipts stay cool; a second pass cannot spend them again.
+            for key in keys[:-1]:
+                again = ctl.verified_gift("qoder-cn", ctl.CATALOG.models[key]["id"], context)
+                self.assertTrue(again.get("cached"))
+                self.assertEqual(again["reason"], "model-queued")
+                self.assertGreaterEqual(again["cooldownSeconds"], 300)
+            self.assertEqual(len(calls), 5)
+            listing.assert_called_once_with("qoderclicn")
+
+
+class DecisionWhitelistTests(unittest.TestCase):
+    def test_decision_records_only_whitelisted_trigger_and_selected_evidence(self):
+        result = {"action": "create-child", "provider": "opencode/opencode/big-pickle",
+                  "grantTrigger": "post-free", "settings": {}, "scope": "personal"}
+        trace = {"status": "paid-fallback", "probes": 1, "private": "raw-account",
+                 "grantTrigger": "post-free", "elapsedMs": 123,
+                 "candidates": [{"stage": "free", "model": "opencode/opencode/big-pickle",
+                                 "eligible": True, "raw": "secret", "elapsedMs": 45,
+                                 "recent": {"window": 20, "count": 1, "successes": 1,
+                                            "successRate": 1, "avgDurationMs": 45, "lastDurationMs": 45,
+                                            "raw": "secret"},
+                                 "reason": "opencode-probe-failed"}]}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            ctl.record_decision(result, "read", trace)
+            row = json.loads(next((Path(tmp) / "rift-dispatch" / "decisions").glob("*/*.json")).read_text())
+        self.assertEqual(row["grantTrigger"], "post-free")
+        self.assertTrue(row["selected"])
+        self.assertEqual(row["free"]["status"], "paid-fallback")
+        self.assertEqual(row["free"]["grantTrigger"], "post-free")
+        self.assertEqual(row["free"]["elapsedMs"], 123)
+        self.assertEqual(row["free"]["candidates"][0]["elapsedMs"], 45)
+        self.assertEqual(row["free"]["candidates"][0]["recent"]["count"], 1)
+        self.assertNotIn("raw", row["free"]["candidates"][0]["recent"])
+        self.assertEqual(row["free"]["candidates"][0]["reason"], "opencode-probe-failed")
+        self.assertNotIn("private", row["free"])
+        self.assertNotIn("raw", row["free"]["candidates"][0])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            ctl.record_decision(dict(result, grantTrigger="raw-trigger"), "read", trace)
+            row = json.loads(next((Path(tmp) / "rift-dispatch" / "decisions").glob("*/*.json")).read_text())
+        self.assertNotIn("grantTrigger", row)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            ctl.record_decision(dict(result, grantTrigger="codex-exhausted"), "read", {"status": "paid-fallback"})
+            row = json.loads(next((Path(tmp) / "rift-dispatch" / "decisions").glob("*/*.json")).read_text())
+        self.assertNotIn("grantTrigger", row)
 
 
 if __name__=="__main__":unittest.main()

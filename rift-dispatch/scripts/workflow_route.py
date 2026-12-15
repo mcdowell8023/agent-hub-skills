@@ -1,5 +1,6 @@
 """Choose a native development subagent or an independent, visible Paseo session."""
 import argparse
+from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import os
@@ -9,8 +10,10 @@ import sys
 import time
 
 from dispatch_catalog import CATALOG
-from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets
+from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets, step_grant_details, STEP_PLAN_MODEL
 from gift_credits import is_enabled as gift_active, is_retired as gift_retired
+from opencode_probe import REASONS as OPENCODE_REASONS
+import probe_stats
 
 TASKS = ("script", *CATALOG.tasks)
 
@@ -28,7 +31,11 @@ SAFE_REASONS = frozenset({
     "gift-slot-not-authorized", "gift-receipt-unverified", "gift-model-not-enabled", "gift-model-not-offered",
     "gift-catalog-unavailable", "unknown-gift-model", "qoder-gift-not-authorized",
     "qoder-gift-credits-exhausted", "gift-credits-are-not-a-paid-pool",
-})
+    "receipt-model-mismatch", "public-input-required", "shared-limit", "task-not-authorized",
+    "opencode-shared-limit",
+    "step-plan-grant-required", "step-plan-grant-invalid", "step-plan-not-authorized-for-review",
+    "step-plan-not-authorized-for-paid-pool", "step-plan-not-available",
+}) | OPENCODE_REASONS
 
 
 def safe_reason(value):
@@ -310,6 +317,45 @@ def child_state(decision, row, parent=None):
     return {"action":row.get("Status") or "unknown"}
 
 
+def child_receipt(plan, row, status):
+    """Persist bounded, non-identifying observation facts for local statistics."""
+    provider = plan.get("provider") if isinstance(plan, dict) else None
+    expected_provider, _, expected_model = provider.partition("/") if isinstance(provider, str) else ("", "", "")
+    actual_provider = row.get("Provider") if isinstance(row, dict) else None
+    actual_model = row.get("Model") if isinstance(row, dict) else None
+    settings = plan.get("settings") if isinstance(plan, dict) else None
+    settings = settings if isinstance(settings, dict) else {}
+    expected_mode = settings.get("modeId")
+    expected_thinking = settings.get("thinkingOptionId")
+    actual_mode = row.get("Mode") if isinstance(row, dict) else None
+    actual_thinking = row.get("Thinking") if isinstance(row, dict) else None
+    matched = (status.get("action") in {"running", "finished", "idle"}
+               and expected_provider == actual_provider and expected_model == actual_model
+               and (not expected_mode or expected_mode == actual_mode)
+               and (not expected_thinking or expected_thinking == actual_thinking))
+    def bounded(value):
+        return value if isinstance(value, str) and len(value) <= 256 and value.isprintable() else None
+    receipt = {"at": datetime.now(timezone.utc).isoformat(),
+               "decisionId": bounded(plan.get("decisionId")) if isinstance(plan, dict) else None,
+               "childId": bounded(os.environ.get("PASEO_AGENT_ID")),
+               "expectedProvider": bounded(expected_provider), "expectedModel": bounded(expected_model),
+               "actualProvider": bounded(actual_provider), "actualModel": bounded(actual_model),
+               "expectedMode": bounded(expected_mode), "actualMode": bounded(actual_mode),
+               "expectedThinking": bounded(expected_thinking), "actualThinking": bounded(actual_thinking),
+               "action": status.get("action"), "matched": matched}
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    directory = root / "rift-dispatch" / "child-receipts"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / (datetime.now(timezone.utc).strftime("%Y-%m") + ".jsonl")
+    payload = (json.dumps(receipt, ensure_ascii=False) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+    return receipt
+
+
 def check_child(argv):
     ap = argparse.ArgumentParser(description="Observe an existing child; never approve a tool action.")
     ap.add_argument("--id", required=True)
@@ -326,6 +372,7 @@ def check_child(argv):
         status = child_state(plan, row, args.parent)
         remaining = deadline - time.monotonic()
         if status["action"] not in ("running","initializing","starting") or remaining <= 0:
+            child_receipt(plan, row, status)
             return status
         time.sleep(min(10,remaining))
 
@@ -342,14 +389,18 @@ def route(argv, free_probe, record=None, gift_probe=None):
     ap.add_argument("--authorize-provider", choices=("codex", "claude"),
                     help="Explicit one-task personal authorization for the matching --model. Workspace policy still applies.")
     ap.add_argument("--thinking", choices=("low","medium","high","xhigh","max"))
+    ap.add_argument("--public-input", action="store_true",
+                    help="Confirm this independent task contains only public or redacted input.")
     args = ap.parse_args(argv)
+    started = time.monotonic()
     trace = {"status": "not-applicable", "probes": 0}
     # Read fresh on every route, including follow-up sessions; a stale cache cannot re-enable a retired path.
     retired = gift_retired()
     gift_key = CATALOG.gift[0] if CATALOG.gift else None
 
     def finish(result):
-        if record and result["action"] in {"native-subagent", "create-child", "run-script"}:
+        trace["elapsedMs"] = safe_count(int((time.monotonic() - started) * 1000))
+        if record:
             decision_id = record(result, args.task, trace)
             result["decisionId"] = decision_id
             if result["action"] == "create-child":
@@ -390,7 +441,7 @@ def route(argv, free_probe, record=None, gift_probe=None):
                 {"stage": stage, "model": host + "/" + mid, "skipped": reason})
         return plan["action"] == "create-child"
 
-    def note_receipt(stage, plan, receipt):
+    def note_receipt(stage, plan, receipt, elapsed_ms=None):
         row = receipt if isinstance(receipt, dict) else {}
         served = plan["provider"].split("/", 1)[1]
         # A receipt selects only its own model, and only when it is truly free.
@@ -399,11 +450,26 @@ def route(argv, free_probe, record=None, gift_probe=None):
                  "thinking": plan["settings"].get("thinkingOptionId"),
                  "thinkingSource": plan.get("thinkingSource"),
                  "eligible": eligible, "cached": bool(row.get("cached"))}
+        stats_row = dict(row)
+        if row and not eligible:
+            stats_row["eligible"] = False
+            if row.get("model") is not None and row.get("model") != served:
+                stats_row["reason"] = "receipt-model-mismatch"
+        recent = probe_stats.observe(plan["provider"].split("/", 1)[0], stats_row,
+                                     int(elapsed_ms) if elapsed_ms is not None else None)
+        if recent is not None:
+            entry["recent"] = recent
+            entry["recentProbe"] = recent
+        elapsed = safe_count(elapsed_ms)
+        if elapsed is not None:
+            entry["elapsedMs"] = elapsed
         if not row:
             entry["reason"] = "receipt-missing"
         else:
             reason = safe_reason(row.get("reason"))
-            if not eligible and reason:
+            if row.get("eligible") is True and row.get("model") != served:
+                entry["reason"] = "receipt-model-mismatch"
+            elif not eligible and reason:
                 entry["reason"] = reason
             action = row.get("account_action")
             if isinstance(action, str) and action in SAFE_ACCOUNT_ACTIONS:
@@ -446,12 +512,29 @@ def route(argv, free_probe, record=None, gift_probe=None):
     if allowed_free:
         from dispatch_control import free_models
         held = set()
+        held_groups = set()
         for ref in CATALOG.free:
             entry = CATALOG.models[ref]
             provider = entry["provider"]
-            if provider in held or explicit_gift or (explicit_free and ref != key):
+            group = entry.get("sharedGroup") or entry.get("sharedLimitGroup")
+            shared_group = "opencode/" if entry["id"].startswith("opencode/") else group
+            if provider in held or (shared_group and shared_group in held_groups) or explicit_gift or (explicit_free and ref != key):
+                skipped_group = shared_group or group
+                if skipped_group and skipped_group in held_groups:
+                    reason = "opencode-shared-limit" if skipped_group == "opencode/" else "shared-limit"
+                    trace.setdefault("candidates", []).append(
+                        {"stage": "free", "model": CATALOG.spec(ref),
+                         "skipped": reason, "sharedGroup": skipped_group, "reason": reason})
+                continue
+            if entry.get("publicOnly") is True and not args.public_input:
+                trace.setdefault("candidates", []).append(
+                    {"stage": "free", "model": CATALOG.spec(ref), "skipped": "public-input-required"})
+                if explicit_free:
+                    return {"action": "blocked", "reason": "public-input-required"}
                 continue
             if not explicit_free and args.task in entry.get("exceptTasks", []):
+                trace.setdefault("candidates", []).append(
+                    {"stage": "free", "model": CATALOG.spec(ref), "skipped": "task-not-authorized"})
                 continue
             plan = prepare([CATALOG.spec(ref)], providers(), models, args.thinking or CATALOG.tasks[args.task]["thinking"],
                            bool(args.thinking), args.task == "review", flex_thinking=True)
@@ -463,14 +546,16 @@ def route(argv, free_probe, record=None, gift_probe=None):
                     for r in models(host) if r.get("id") == mid]
             if len(rows) != 1:
                 continue
-            if not free_models(rows):
+            if probe["adapter"] != "opencode" and not free_models(rows):
                 # A non-zero advertised rate is a skip, not a probe failure.
                 trace.setdefault("candidates", []).append(
                     {"stage": "free", "model": host + "/" + mid, "skipped": "non-zero-rate"})
                 continue
             trace["probes"] += 1
+            probe_started = time.monotonic()
             receipt = free_probe(probe["agent"], mid)
-            if note_receipt("free", plan, receipt) and receipt.get("model") == mid:
+            elapsed_ms = int((time.monotonic() - probe_started) * 1000)
+            if note_receipt("free", plan, receipt, elapsed_ms) and receipt.get("model") == mid:
                 plan.update(scope="workspace" if policy.get("rule") else "personal", tier=0)
                 if receipt.get("modelIdentity"):
                     trace["modelIdentity"] = receipt["modelIdentity"]
@@ -479,37 +564,78 @@ def route(argv, free_probe, record=None, gift_probe=None):
                 return finish(review_constraints(plan, args.task))
             if isinstance(receipt, dict) and safe_reason(receipt.get("reason")) in {"backoff", "account-quota"}:
                 held.add(provider)
+                if group:
+                    held_groups.add(group)
+            if (isinstance(receipt, dict) and mid.startswith("opencode/")
+                    and receipt.get("reason") == "opencode-shared-limit"):
+                held_groups.add("opencode/")
     # Non-cash gift credits are a separate, time-limited path after strict zero-fee.
     # A paid request never lands on gift credits, and an explicit gift request never
     # falls back to another provider.
-    if (allowed_free and gift_key and not retired
+    if (allowed_free and CATALOG.gift and not retired
             and args.pool not in ("free", "paid") and not explicit_free):
+        if not gift_active() and not explicit_gift:
+            trace.setdefault("candidates", []).append(
+                {"stage": "gift", "model": CATALOG.spec(CATALOG.gift[0]),
+                 "skipped": "qoder-gift-not-authorized"})
         if explicit_gift and not gift_active():
             return dict(blocked("qoder-gift-not-authorized"), creditSource="gift")
         if explicit_gift or gift_active():
-            if explicit_gift and key != gift_key:
-                return dict(blocked("gift-model-not-enabled"), creditSource="gift")
-            gift_row = CATALOG.models[gift_key]
-            effort = args.thinking or CATALOG.tasks[args.task]["thinking"]
-            gift_plan = prepare([CATALOG.spec(gift_key)], providers(), models, effort,
-                                bool(args.thinking), args.task == "review", flex_thinking=True)
-            if note_plan("gift", gift_plan):
+            for gift_key in CATALOG.gift:
+                if explicit_gift and key != gift_key:
+                    continue
+                gift_row = CATALOG.models[gift_key]
+                effort = args.thinking or CATALOG.tasks[args.task]["thinking"]
+                gift_plan = prepare([CATALOG.spec(gift_key)], providers(), models, effort,
+                                    bool(args.thinking), args.task == "review", flex_thinking=True)
+                if not note_plan("gift", gift_plan):
+                    continue
                 gift_provider = gift_row["provider"]
                 probe = CATALOG.providers[gift_provider]["probe"]
+                probe_started = time.monotonic()
                 receipt = (gift_probe or free_probe)(probe["agent"], gift_row["id"])
-                if note_receipt("gift", gift_plan, receipt) and receipt.get("model") == gift_row["id"]:
+                elapsed_ms = int((time.monotonic() - probe_started) * 1000)
+                eligible = note_receipt("gift", gift_plan, receipt, elapsed_ms) and receipt.get("model") == gift_row["id"]
+                if eligible:
                     gift_plan.update(scope="workspace" if policy.get("rule") else "personal",
                                      tier=0, creditSource="gift", giftPool=True)
                     trace.update(status="gift-selected", creditSource="gift")
                     if receipt.get("modelIdentity"):
                         gift_plan["modelIdentity"] = receipt["modelIdentity"]
                     return finish(review_constraints(gift_plan, args.task))
+                reason = safe_reason(receipt.get("reason")) if isinstance(receipt, dict) else None
+                if reason in {"qoder-gift-credits-exhausted", "gift-slot-not-authorized", "qoder-gift-not-authorized"}:
+                    break
+    # Step Plan is an explicitly approved post-free/post-gift priority, never a
+    # reason to skip either zero-cost path and never a PAYG or review authorization.
+    step_key = CATALOG.find(STEP_PLAN_MODEL)
+    if (policy.get("rule") and (args.model is None or key == step_key)
+            and args.pool == "auto" and args.task != "review"):
+        step = step_grant_details(work_item=args.work_item, cwd=args.cwd)
+        if step:
+            step_plan = prepare([STEP_PLAN_MODEL], providers(), models,
+                                args.thinking or CATALOG.tasks[args.task]["thinking"],
+                                bool(args.thinking), False)
+            if step_plan.get("action") == "create-child":
+                step_plan.update(scope="workspace", tier=CATALOG.rank.get(step_key, 1), priority="step-plan",
+                                 grantTrigger="post-free", stepPlanWorkspaceId=step.get("workspace_id"))
+                if args.work_item:
+                    step_plan["workItem"] = args.work_item
+                trace.update(status="step-plan-selected", grantTrigger="post-free")
+                return finish(review_constraints(step_plan, args.task))
+            trace.setdefault("candidates", []).append(
+                {"stage": "step-plan", "model": STEP_PLAN_MODEL, "skipped": "step-plan-not-available"})
+    if key == step_key and policy.get("rule"):
+        if args.task == "review":
+            return {"action": "blocked", "reason": "step-plan-not-authorized-for-review"}
+        if args.pool == "paid":
+            return {"action": "blocked", "reason": "step-plan-not-authorized-for-paid-pool"}
     if args.pool == "free" or explicit_free:
         result = {"action":"unavailable","reason":"no-eligible-free-model"}
-        return dict(result, creditSource="gift") if explicit_gift else result
-    if allowed_free:
-        # The receipt of a paid fallback still carries the free and gift attempts.
-        trace["status"] = "paid-fallback"
+        result = dict(result, creditSource="gift") if explicit_gift else result
+        return finish(result)
+    # The receipt of a paid fallback still carries the free and gift attempts.
+    trace["status"] = "paid-fallback" if allowed_free else trace["status"]
     return finish(resolve(policy, args.task, providers, models, tier=args.tier, thinking=args.thinking,
                    only=args.model, parent_provider=args.parent_provider or detect_parent(),
                    authorize_provider=args.authorize_provider, work_item=args.work_item, cwd=args.cwd))

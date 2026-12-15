@@ -18,7 +18,8 @@ class PromptTests(unittest.TestCase):
         with patch("qoder_acp.gift_credits.is_retired", return_value=False), \
                 patch("qoder_acp.gift_credits.is_enabled", return_value=True):
             self.assertEqual(session_command("qoder-cn", prefix, catalog), prefix+["--model","Flash renamed"])
-            for override in (["-m","explicit"],["--model","explicit"],["--model=explicit"]):
+            for override in (["-m","explicit"],["--model","explicit"],["--model=explicit"],
+                             ["-m","MiniMax-M3.1-Flash"],["--model","Qwen3.8-Flash"]):
                 self.assertEqual(session_command("qoder-cn",prefix+override,catalog),prefix+override)
             self.assertEqual(session_command("codebuddy",["codebuddy","--acp"],catalog),["codebuddy","--acp"])
         # 退役后不再给后续会话注入赠额默认型号，显式指定仍然保留

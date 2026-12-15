@@ -53,6 +53,26 @@
       },
       "sessionDefault": "qoder-glm"
     },
+    "opencode": {
+      "billing": "free",
+      "hosts": [],
+      "aliases": [],
+      "modes": [
+        [
+          "Build",
+          "build"
+        ],
+        [
+          "Plan",
+          "plan"
+        ]
+      ],
+      "probe": {
+        "agent": "opencode",
+        "cli": "opencode",
+        "adapter": "opencode"
+      }
+    },
     "minimax-code": {
       "billing": "personal",
       "wallet": "minimax-code",
@@ -140,6 +160,171 @@
       "usage": "gift",
       "creditSource": "gift",
       "cliName": "GLM-5.3-Flash"
+    },
+    "qoder-deepseek": {
+      "provider": "qoderclicn",
+      "id": "dfmodel",
+      "usage": "gift",
+      "creditSource": "gift",
+      "cliName": "DeepSeek-Flash"
+    },
+    "qoder-minimax": {
+      "provider": "qoderclicn",
+      "id": "mmodel",
+      "usage": "gift",
+      "creditSource": "gift",
+      "cliName": "MiniMax-M3.1-Flash"
+    },
+    "qoder-mimo": {
+      "provider": "qoderclicn",
+      "id": "xmodel",
+      "usage": "gift",
+      "creditSource": "gift",
+      "cliName": "MiMo-V2.6-Pro"
+    },
+    "opencode-muse-ember": {
+      "provider": "opencode",
+      "id": "opencode/muse-ember-1.1-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-subq-savant": {
+      "provider": "opencode",
+      "id": "opencode/subq-savant-1.4-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-flint": {
+      "provider": "opencode",
+      "id": "opencode/flint-v1.1-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-tidepool": {
+      "provider": "opencode",
+      "id": "opencode/tidepool-alpha-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-hy4": {
+      "provider": "opencode",
+      "id": "opencode/hy4-flash-free",
+      "usage": "free",
+      "publicOnly": false,
+      "retention": "zero",
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-iceman": {
+      "provider": "opencode",
+      "id": "opencode/iceman-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-deepseek": {
+      "provider": "opencode",
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "usage": "free",
+      "publicOnly": false,
+      "retention": "zero",
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-super-vl": {
+      "provider": "opencode",
+      "id": "opencode/nemotron-3.5-super-vl-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-mimo": {
+      "provider": "opencode",
+      "id": "opencode/mimo-v2.6-flash-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "opencode-lightning": {
+      "provider": "opencode",
+      "id": "opencode/nemotron-3.5-lightning-free",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex",
+        "development"
+      ]
+    },
+    "opencode-big-pickle": {
+      "provider": "opencode",
+      "id": "opencode/big-pickle",
+      "usage": "free",
+      "publicOnly": true,
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "openrouter-lightning": {
+      "provider": "opencode",
+      "id": "openrouter-verified/nvidia/nemotron-3.5-lightning:free",
+      "usage": "free",
+      "publicOnly": true,
+      "name": "Nemotron 3.5 Lightning Free",
+      "limit": {
+        "context": 1000000,
+        "output": 65536
+      },
+      "exceptTasks": [
+        "algorithm",
+        "complex",
+        "development"
+      ]
+    },
+    "openrouter-super-vl": {
+      "provider": "opencode",
+      "id": "openrouter-verified/nvidia/nemotron-3.5-super-vl:free",
+      "usage": "free",
+      "publicOnly": true,
+      "name": "Nemotron 3.5 Super VL Free",
+      "limit": {
+        "context": 1000000,
+        "output": 131072
+      },
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
     },
     "qoder-max": {
       "provider": "qoderclicn",
@@ -231,10 +416,27 @@
     }
   },
   "freePool": [
-    "buddy-free"
+    "buddy-free",
+    "opencode-muse-ember",
+    "opencode-subq-savant",
+    "opencode-flint",
+    "opencode-tidepool",
+    "opencode-hy4",
+    "opencode-iceman",
+    "opencode-deepseek",
+    "opencode-super-vl",
+    "opencode-mimo",
+    "opencode-lightning",
+    "opencode-big-pickle",
+    "openrouter-lightning",
+    "openrouter-super-vl"
   ],
   "giftPool": [
-    "qoder-glm"
+    "qoder-glm",
+    "qoder-deepseek",
+    "qoder-minimax",
+    "qoder-flash",
+    "qoder-mimo"
   ],
   "tasks": {
     "routine": {

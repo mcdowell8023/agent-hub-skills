@@ -2,12 +2,15 @@
 from decimal import Decimal
 import json
 import os
+from pathlib import Path
 import selectors
 import signal
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+
+from qoder_runtime import process_family, queued_retry_after, queued_since
 
 
 @contextmanager
@@ -28,6 +31,8 @@ def process(argv, cwd, stderr=subprocess.DEVNULL):
         proc.wait()
         proc.stdin.close()
         proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
 
 
 def qoder_models(cli):
@@ -93,7 +98,7 @@ def decode_answer(rc, stdout, stderr):
     return result
 
 
-def answer(config, model, nonce):
+def answer(config, model, nonce, timeout=45):
     if config["adapter"] == "qoder-acp":
         argv = [config["cli"], "-p", "--no-session-persistence", "--max-model-request-retries", "0",
                 "-m", model, "--tools", "", "-o", "json"]
@@ -102,6 +107,56 @@ def answer(config, model, nonce):
     else:
         raise ValueError("unsupported probe adapter")
     argv.extend(["--", "Reply with exactly " + nonce])
+    launched = time.time()
     with tempfile.TemporaryDirectory(prefix="rift-answer-") as cwd, process(argv, cwd, subprocess.PIPE) as proc:
-        raw, error = proc.communicate(timeout=45)
-        return decode_answer(proc.returncode, raw, error)
+        if config["adapter"] != "qoder-acp":
+            raw, error = proc.communicate(timeout=timeout)
+            return decode_answer(proc.returncode, raw, error)
+        raw, error = bytearray(), bytearray()
+        deadline = time.monotonic() + timeout
+        next_log_check = 0.0
+        family = {proc.pid}
+        log_root = Path.home() / ".qoder-cn/logs/runs"
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+            selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+            opened = 2
+            while opened:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                events = selector.select(min(0.25, remaining))
+                for key, _ in events:
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        opened -= 1
+                    elif key.data == "stdout":
+                        raw.extend(chunk)
+                    else:
+                        error.extend(chunk)
+                    if len(raw) + len(error) > 2**21:
+                        raise ProbeFailure("Oversized probe response")
+                now = time.monotonic()
+                # Inspect complete JSON stream lines; partial writes are not queue evidence.
+                lines = bytes(raw).splitlines()
+                for line in lines:
+                    if b"isQueued" not in line and b"retryAfterSeconds" not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("isQueued") is True:
+                        retry = event.get("retryAfterSeconds")
+                        suffix = " retryAfterSeconds=" + str(int(retry)) if type(retry) is int and retry > 0 else ""
+                        raise ProbeFailure("RESOURCE_LIMIT isQueued=true" + suffix)
+                if now >= next_log_check:
+                    next_log_check = now + 0.5
+                    family = process_family(proc.pid)
+                    if queued_since(log_root, family, launched):
+                        retry = queued_retry_after(log_root, family, launched)
+                        suffix = " retryAfterSeconds=" + str(retry) if retry else ""
+                        raise ProbeFailure("RESOURCE_LIMIT isQueued=true" + suffix)
+            proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+        return decode_answer(proc.returncode, bytes(raw), bytes(error))
