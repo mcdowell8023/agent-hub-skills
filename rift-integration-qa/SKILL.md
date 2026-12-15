@@ -1,304 +1,118 @@
 ---
 name: rift-integration-qa
-description: "Rift Integration QA: unified QA routing hub — TDD, contract verification, fake-green detection, multi-layer consistency (DB↔API↔FE), real-device regression, deploy verification, code review. Triggers: 'rift-integration-qa', 'rift qa', 'qa', '测试', '验证', '集成验证', '三层验证', '契约验证', '假绿', '真机回归', 'deploy check', 'code review', '质量检查'."
+description: "Rift Integration QA: QA 验收入口 — TDD、契约验证、三层一致(DB↔API↔FE)、假绿检测、真机回归、部署产物核对、UI 视觉判据。Triggers: 'rift-integration-qa', 'rift qa', 'qa', '测试', '验证', '集成验证', '三层验证', '契约验证', '假绿', '真机回归', 'deploy check', '视觉验证'."
 user-invocable: true
-argument-hint: "[tdd|verify|contract|regression|deploy-check|fake-green|review|auto] [--scope <area>]"
+argument-hint: "[tdd|verify|contract|regression|deploy-check|fake-green|auto] [--scope <area>]"
 level: 3
 ---
 
-# rift-integration-qa — QA Hub · 统一质量保障路由
+# rift-integration-qa — QA 验收
 
-> 🔗 **rift 家族**：`/rift-dispatch`（派发）· `/rift-reap`（回收）· **`/rift-integration-qa`（测试验收）**
+把**需求（或原失败场景）、被测版本、实际操作、证据**对上，是这个入口的全部职责。
 
-> 触发词：`qa`、`测试`、`验证`、`集成验证`、`三层验证`、`契约验证`、`假绿`、`真机回归`、`deploy check`、`code review`、`质量检查`
->
-> ⚠️ **这份清单在 frontmatter `description` 里有一份副本**（0909 同步）。
-> 只有 description 会进系统提示的 skill 列表 ⇒ 模型选 skill 时看的是那份。**改要改两处。**
->
-> 这是所有 QA 活动的**统一入口**。根据场景自动路由到对应的 skill 或内置流程。
+## 1. 边界
 
----
+本技能只测试、取证、给出 QA 结论。修复交回开发。旧 review 请求转回所属工作域决定是否审查，已有审查直接沿用。QA 不发起审查或发布。
 
-## 0. 场景路由表
+- 不依赖可选插件；核心路径只用项目已有命令和设备已有通道。
+- 有副作用的写接口不重放；用脱敏响应、契约或可控测试数据核对。
+- 不新增审核开关或额外门禁。
 
-收到 QA 相关请求时，先判断场景，再路由：
+## 2. 验证深度按影响面定
 
-| 场景 | 关键词 | 路由到 | 说明 |
-|------|--------|--------|------|
-| 写新功能/修 bug | `实现`、`修复`、`feature`、`bugfix` | **§1 TDD** → `test-driven-development` skill | 先写失败测试再实现 |
-| 单测/构建/lint 不过 | `测试不过`、`build 失败`、`修到过` | **§2 自动修复** → `ultraqa` skill | 循环：跑测试→分析→修→重跑 |
-| 验证 DB↔API↔FE 一致 | `三层验证`、`字段映射`、`数据对不上` | **§3 三层一一对应** | 本 skill 内置 |
-| API 契约检查 | `契约`、`contract`、`类型不匹配` | **§4 契约验证** | 本 skill 内置 |
-| 怀疑单测假绿 | `假绿`、`mock 不对`、`测试过了但功能不对` | **§5 假绿检测** | 本 skill 内置 |
-| 真机测试 | `真机`、`regression`、`APK 装上试试` | **§6 真机回归** | 本 skill 内置 |
-| 线上产物验证 | `deploy`、`线上版本`、`CDN`、`下载下来不对` | **§7 部署后验证** | 本 skill 内置 |
-| 代码审查 | `review`、`审查`、`交叉检查` | **§8 代码审查** → `agent-review-protocol` skill | 三 agent 审查流水线 |
-| 截图视觉对比 | `截图`、`UI 不一样`、`视觉验证` | **§9 视觉验证** → `visual-verdict` skill | 截图 vs 参考图 |
-| 发布打包 | `发布`、`打包`、`release`、`上线` | **§10 发布** → 项目级 `release-and-deploy` skill | 构建+签名+上传+CDN |
-| 不确定 / 全面检查 | `auto`、`全面验证`、`上线前检查` | **§11 全量流程** | 按顺序串联多个模式 |
+`--scope` 限定本次检查的范围，范围外的项不因本次结论被判定。
 
-### 路由规则
+- 小改动、低风险 bug：原路径复现 → 同一路径复验 → 直接相关回归 → 一句话实证（结论 + 关键输出）。
+- 改动虽小但涉及**权限、资金、数据删除**等：按上面范围再加一层——相关角色与路径、失败与边界情况。
+- 跨层改动、高风险发布前、团队详验：按需展开三层一致、契约、视觉、真实设备、部署产物。
 
-1. **明确场景** → 直接跳到对应章节
-2. **混合场景** → 按表中从上到下的顺序依次执行
-3. **`auto` 模式** → 执行 §11 全量流程
-4. **有项目级 skill** → 优先用项目级（如 `release-and-deploy`），本 skill 提供通用方法论兜底
+TDD 和单测按所在工作区的要求做（含分级要求），直接跑项目已有的测试命令即可，不需要额外的本地编译授权。
 
----
+## 3. auto 的执行顺序
 
-## 1. TDD（路由到 `test-driven-development` skill）
+1. 先逐条列出必测项（来自需求、验收条件或原失败场景）。
+2. 按真实操作路径执行（走真实入口，不要只调内部接口）。
+3. 回读最终状态：保存后刷新、提交后重查列表，确认真的落库或落状态，而不是只看到“保存成功”的提示。
+4. 有 UI 改动时执行内置视觉判定（§5）。
+5. 检查清单完整度：每条必测项都有结论，缺证据的补证据，没测的写清楚原因。
 
-**何时用：** 写新功能、修 bug、重构——任何要改生产代码的时候。
+## 4. 模式
 
-**加载方式：** 通知 agent 加载 `test-driven-development` skill，执行 RED→GREEN→REFACTOR。
+| 模式 | 什么时候用 | 核心动作 |
+|------|-----------|---------|
+| `tdd` | 写功能或修 bug，要先有失败测试 | 红→绿→重构；按所在工作域的 TDD 要求（含分级）执行，没有失败测试不写生产代码 |
+| `verify` | 数据对不上、字段映射可疑 | DB→API→FE 逐字段映射 |
+| `contract` | 前后端类型不一致、接新接口 | spec ↔ 类型 ↔ 实测响应三方比对 |
+| `regression` | 修完 bug 或发版前，在真实设备/环境跑一遍 | 核心路径 + 相关回归项 |
+| `deploy-check` | 产物与线上版本是否一致 | 拉产物核对版本号、签名/环境残留、缓存 |
+| `fake-green` | 单测全过但功能不对 | 对照真实响应/契约查 fixture 偏离 |
+| `auto` | 不确定要验什么 | 按 §2 选够用的子集，止于 QA 报告 |
 
-**核心规则：**
-- 没有失败测试就不写生产代码
-- Mock 数据必须来自真实 API 响应（防 §5 假绿）
-- 枚举值必须对齐后端，不能自造
+`auto` 只组合上面这些模式，不包含审查和发布。
 
----
+### verify（DB↔API↔FE）
 
-## 2. 自动修复循环（路由到 `ultraqa` skill）
-
-**何时用：** 测试/构建/lint/类型检查不过，需要自动循环修复。
-
-**加载方式：** `/ultraqa --tests` 或 `/ultraqa --build` 或 `/ultraqa --typecheck`
-
-最多 5 轮：跑 QA → 分析失败 → 修复 → 重跑。
-
----
-
-## 3. 三层一一对应验证
-
-**何时用：** 确认前端展示的数据与数据库一致，排查"页面显示不对"类问题。
-
-### 链路
-
-```
-数据库列 → API 响应字段 → 前端渲染
-```
-
-### 步骤
-
-1. **查 DB schema** — `information_schema.COLUMNS` 确认列存在
-2. **查 DB 数据** — `SELECT`（只读）看实际值
-3. **调 API** — curl + token，看响应字段和值
-4. **对照前端** — DTO 类型定义 + 组件渲染逻辑
-5. **输出映射表**
-
-### 输出格式
+1. 查 schema 与真实数据（只读）；2. 调接口看实际字段；3. 对照前端类型与渲染；4. 输出映射表。
 
 ```markdown
-| DB 列 | 表 | API 字段 | FE 类型 | 组件 | 一致性 |
-|-------|---|---------|--------|------|--------|
-| ws_payment_url | workorderset | portalUrl | Step1DTO.portalUrl | Page1:35 | ✅ |
+| DB 列 | 表 | API 字段 | FE 类型 | 一致性 |
+|-------|---|---------|---------|--------|
+| <列名> | <表名> | <字段> | <类型> | ✅/⚠️ |
 ```
 
-### 常见陷阱
+常见坑：同名表跨库、同表多字段、后端已预格式化、JSON payload 结构、毫秒/秒精度。
 
-- **同名表跨库** — 同一张表可能在多个 DB 中存在，后端读的不一定是你查的那个
-- **同表多字段** — 如 `WT_LeaseFromDate` vs `Original_Lease_From_Date`，后端可能读任意一个，必须通过 API 实测确认
-- **后端预格式化** — 金额带 `$` 前缀，前端再加 `$` 会变 `$$`
-- **JSON payload** — 如 `onboard_steps.payload`，需查实际数据才知结构
-- **时间戳精度** — 毫秒 vs 秒 vs 日期字符串
+### contract
 
----
+- 静态对照 spec ↔ 类型 ↔ 实际响应，逐字段记差异。
+- fuzz/扫描只对确认无副作用的只读端点；**GET 也可能有副作用**，sync/trigger/webhook 类不碰。
 
-## 4. 契约验证
+### regression
 
-**何时用：** 怀疑前后端类型不一致，或刚对接新接口。
+- 在真实设备或真实环境跑核心路径：正常流、必填校验、权限差异、网络异常、状态保持；上传、进程恢复、深链等按本次影响取舍。
+- 每项记 PASS/FAIL 与关键输出；FAIL 记复现步骤、期望 vs 实际。
 
-### 方法
+### deploy-check
 
-| 工具 | 说明 |
-|------|------|
-| curl 实测 | 调真实 API 看响应结构 |
-| 静态对照 | Swagger ↔ FE 类型文件逐字段比对 |
-| Schemathesis | 基于 spec 自动 fuzz（⛔ 仅安全 GET） |
-| openapi-typescript | 从 spec 生成 TS 类型 |
+- 拉取产物核对版本号/构建号与候选一致；查测试环境地址残留；查缓存头（命中缓存可能拿到旧文件）。
+- 用项目或平台已有的打包与检查命令。
 
-### ⛔ Schemathesis 安全规则
+### fake-green
 
-- 绝不全量扫描
-- 绝不扫 sync/trigger/webhook 类接口
-- 逐条确认端点无副作用
-- **GET ≠ 安全**（某些 GET 会触发邮件/同步等副作用）
+对照脱敏的真实响应或契约，检查字段类型、枚举、缺失值和格式。替换数据后若测试变红，先核实契约和失败原因，再判断旧 fixture 是否掩盖了缺陷。
 
-### 输出格式
+## 5. 视觉判定
 
-```markdown
-| API 字段 | Swagger 类型 | 实际响应 | FE 类型 | 一致 |
-|---------|-------------|--------|--------|------|
-| stepStatus | 未定义(!) | string | CardState enum | ⚠️ |
-```
+UI 改动看图时按 [visual.md](references/visual.md) 执行：有设计稿或已批准基线就逐项对照，只有布局要求就实测布局与可操作性。**按需求判定**：预设为禁用、允许滚动、有意截断的界面不算缺陷；关键入口被遮挡、核心路径走不通、内容溢出或状态错误则直接拦截。
 
----
+## 6. 报告
 
-## 5. 假绿检测
-
-**何时用：** 单测全过但功能不对，或怀疑 mock 数据偏离真实数据。
-
-### 步骤
-
-1. 列出测试文件中的 mock/fixture 数据
-2. 对每个 mock，调真实 API 获取对应响应
-3. 逐字段比对 mock vs 真实响应
-4. 标记偏离项（枚举值、字段名、结构、格式）
-5. 修正 mock 后重跑测试——**测试失败了 = 之前是假绿**
-
-### 高危模式
-
-| 模式 | 特征 | 检测 |
-|------|------|------|
-| 枚举自造 | mock `DONE/TODO`，后端 `Done/To do` | grep mock 枚举对照 API |
-| 结构偏离 | mock 是 string，后端返回 object | 对比类型 |
-| 缺失字段 | mock 省略关键字段 | 对比字段数 |
-| 预格式化忽略 | mock 用裸值 `5500`，后端 `$5,500.00` | 检查格式 |
-
-### 大规模排查（状态矩阵深扫）
-
-多 agent 并行：
-1. 提取后端状态机枚举
-2. 查 DB 实际状态值分布
-3. 提取前端 mock 枚举值
-4. 对照 PRD/AC 验收条件
-5. 交叉比对，输出矩阵
-
----
-
-## 6. 真机回归
-
-**何时用：** 发版前或修完 bug 后，在真机上验证。
-
-### 环境
-
-```bash
-# Android
-adb connect <ip>:<port>    # WiFi
-adb install -r <apk>
-
-# iOS
-xcrun devicectl list devices
-xcrun devicectl device install app --device <UDID> <app-path>
-```
-
-### 通用回归清单
-
-```markdown
-- [ ] 核心 happy path 完整走通
-- [ ] 表单必填校验 + 提交数据正确
-- [ ] 文件上传（拍照/相册/文件类型）
-- [ ] 网络异常（断网/超时/401）
-- [ ] 权限控制（不同角色的差异）
-- [ ] 跨步骤状态保持
-- [ ] 杀进程恢复
-- [ ] 深链/外部跳转
-```
-
-每项记录 PASS/FAIL + 截图/日志。FAIL 项记 bug：严重性、复现步骤、期望 vs 实际。
-
----
-
-## 7. 部署后验证
-
-**何时用：** 发布上线后，确认线上产物与预期一致。
-
-### Android
-
-```bash
-curl -s -o /tmp/deployed.apk '<url>'
-aapt dump badging /tmp/deployed.apk | grep -E 'versionCode|versionName|application-label:'
-keytool -printcert -jarfile /tmp/deployed.apk | head -10
-# 解压检查内部 JS
-unzip -o -q /tmp/deployed.apk -d /tmp/check
-grep -r '<test-env-url>' /tmp/check/assets/ && echo "⛔ 测试环境残留"
-```
-
-### iOS
-
-```bash
-/usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" <Info.plist>
-/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" <Info.plist>
-```
-
-### CDN 缓存
-
-```bash
-curl -sI '<url>' | grep -iE 'cf-cache-status|content-length|etag'
-# HIT = 缓存命中（可能旧文件）→ 换 ?v= 参数
-# MISS = 回源（新文件）→ 对比 content-length 确认
-```
-
----
-
-## 8. 代码审查（路由到 `agent-review-protocol` skill）
-
-**何时用：** 完成实现后，交叉检查代码质量。
-
-**加载方式：** 加载 `agent-review-protocol` 或 `/code-review`
-
-**三角色流水线：** Implementer → Spec Reviewer → Quality Reviewer
-
----
-
-## 9. 视觉验证（路由到 `visual-verdict` skill）
-
-**何时用：** UI 改动后，需要截图对比验证视觉正确性。
-
-**加载方式：** 加载 `visual-verdict` skill
-
----
-
-## 10. 发布打包（路由到项目级 skill）
-
-**何时用：** 需要构建、签名、上传、部署。
-
-**加载方式：** 加载项目级 `release-and-deploy` skill（如有），否则按通用流程：
-
-```
-npm run build → cap sync → 平台构建 → 签名 → 上传 → 部署后验证(§7)
-```
-
----
-
-## 11. 全量流程（auto 模式）
-
-上线前全面检查，按顺序执行：
-
-```
-1. 假绿检测(§5) — 确认单测可信
-2. 单测/类型检查 — npx vitest run && npx vue-tsc -b
-3. 契约验证(§4) — API spec ↔ FE 类型 ↔ 实际响应
-4. 三层验证(§3) — 核心字段 DB→API→FE 链路
-5. 构建验证 — npm run build + grep 环境地址残留
-6. 真机回归(§6) — 核心路径 + 回归清单
-7. 代码审查(§8) — 跨模型 review
-8. 发布(§10) — 构建+签名+上传
-9. 部署后验证(§7) — 线上产物一致性
-```
-
-任何步骤失败则**停止**，修复后从失败步骤重新开始。
-
----
-
-## 12. 验证报告模板
+- 轻量个人：写一句话实证（做了什么、期望、实测、证据在哪），不需要 SHA，也不需要模板。
+  - 例：原命令带尾空格时失败，修复后同输入返回 0，空串用例也通过（附输出）。
+- 团队或正式交付：用下面的模板。
 
 ```markdown
 ## QA Report — <日期>
 
-**范围**: <描述>
-**模式**: tdd / verify / contract / regression / deploy-check / fake-green / auto
+类型: QA
+范围: <需求编号或原失败场景>
+模式: <模式>
+环境: <设备/运行环境/分支>
+验收人: <姓名或会话>
+被测版本: 期望 <版本> · 实测 <构建或 SHA>
 
-### 结果
-- ✅ 通过: N 项
-- ⚠️ 待确认: N 项
-- ❌ 失败: N 项
+| # | 需求/失败场景 | 操作 | 期望 | 实测 | 证据 | 状态 |
+|---|--------------|------|------|------|------|------|
+| 1 | <场景> | <操作> | <期望> | <实测> | <证据> | <状态> |
 
-### 发现
-| # | 类型 | 描述 | 严重性 | 状态 |
-|---|------|------|--------|------|
+阻塞/未测: <无 / 原因与影响范围>
 
-### 下一步
-1. ...
+VERDICT: <PASS|FAIL|BLOCKED>
 ```
+
+- 通过时把末行写成 `VERDICT: PASS`，**单独一行、不加尾注**；不通过写 `VERDICT: FAIL` 或 `VERDICT: BLOCKED`。模板里的占位不能直接当成通过。
+- 状态取值：`PASS` / `FAIL` / `BLOCKED` / `未测` / `N/A`（附理由）。
+- 不能给 PASS 的情形与写法：实际不符写 FAIL；缺条件、缺证据、未测、版本不符写 BLOCKED；有已确认失败优先 FAIL。
+- 报告头部写明 `类型: QA`，避免和审查报告混用；团队流程识别的标记是末行单独一行的 `VERDICT: PASS`。
+- 团队对高风险任务的额外约束按其现有规则执行，本技能不另加门禁。
+- 只有至少一条有效验收项，且所有必测项都已覆盖、有本轮证据、版本相符并通过，才能给 PASS。空清单、全 N/A 或遗漏必测项均记 BLOCKED。

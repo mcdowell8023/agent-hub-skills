@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast-forward the three workflow skills to manifest pins, then run rift-skillmgr."""
+"""Fast-forward the four workflow skills to manifest pins, then run rift-skillmgr."""
 import argparse
 import copy
 import json
@@ -9,14 +9,19 @@ import subprocess
 import sys
 import tempfile
 
-NAMES = ("rift-dispatch", "rift-team", "rift-unattended")
+NAMES = ("rift-dispatch", "rift-team", "rift-integration-qa", "rift-unattended")
+WORKFLOW_TARGET_SET = "workflow"
 
 
 def project(manifest):
     scoped = copy.deepcopy(manifest)
     by_name = {skill["name"]: skill for skill in scoped["skills"]}
-    if not all(name in by_name for name in NAMES):
-        raise ValueError("Missing required workflow skill in manifest")
+    missing = [name for name in NAMES if name not in by_name]
+    if missing:
+        raise ValueError("Missing required workflow skill in manifest: " + ", ".join(missing))
+    for name in NAMES:
+        if by_name[name].get("install_targets") != WORKFLOW_TARGET_SET:
+            raise ValueError("Workflow skill must use the workflow target group: " + name)
     scoped["skills"] = [by_name[name] for name in NAMES]
     targets = scoped["target_sets"]["workflow"]
     for runtime in scoped.get("workflow_optional_targets", []):
@@ -28,6 +33,12 @@ def project(manifest):
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def has_skill_source(repo, pin, name):
+    """Check that <name>/SKILL.md exists in the candidate commit, not just on disk."""
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", pin + ":" + name + "/SKILL.md"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
 def main():
@@ -62,6 +73,12 @@ def main():
             if git(repo, "rev-parse", "FETCH_HEAD") != pin:
                 raise ValueError("Branch moved during sync: " + branch)
             git(repo, "merge-base", "--is-ancestor", "HEAD", pin)
+        for skill in scoped["skills"]:
+            source = scoped["source_repos"][skill["source_repo"]]
+            repo = Path(source["path"]).expanduser()
+            pin = skill["pinned_commit"]
+            if not has_skill_source(repo, pin, skill["name"]):
+                raise ValueError("Pinned revision lacks skill source: " + skill["name"])
         for repo, (_, pin) in updates.items():
             git(repo, "merge", "--ff-only", pin)
     with tempfile.TemporaryDirectory() as tmp:

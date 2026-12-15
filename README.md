@@ -18,7 +18,7 @@ Personal Agent Hub 的核心 skill 集合。提供跨设备 Agent 交接、浏�
 | [rift-dispatch](rift-dispatch/) | 任务先查免费池和工作区授权，再生成模型、权限及原生/Paseo 派单回执<br>⚠️ 原 `smart-dispatch`，2026-08-27 更名，git 历史保留 |
 | [rift-team](rift-team/) | 团队模式主脑编排：计划 → `/rift-dispatch` 派发 → 独立验收 → 台账；主脑负责调度，开发按宿主分派，审查另开会话 |
 | [rift-reap](rift-reap/) | 归档自己派出去的子会话（`rift-dispatch` 的反向）<br>⛔ 硬边界：只动 `parent-agent-id == 自己` 的，顶层会话与别人的子会话一律不碰 |
-| [rift-integration-qa](rift-integration-qa/) | QA 统一入口：TDD · 三层一致(DB↔API↔FE) · 契约验证 · 假绿检测 · 真机回归 · 部署后验证 · 视觉验证<br>⚠️ 原 `integration-qa`，2026-08-27 更名 |
+| [rift-integration-qa](rift-integration-qa/) | QA 验收入口：按影响面定验证深度 · 需求/失败场景闭环 · 真实操作与最终状态回读 · 版本与证据 · 视觉判据内置<br>⚠️ 原 `integration-qa`，2026-08-27 更名 |
 | [rift-egress-relay](rift-egress-relay/) | 本机到某个端点被网络层拦截时，借道另一台联网机器做 egress 中继<br>⭐ 既有工具链**不改代码**，导出 `HTTPS_PROXY` 即恢复；凭据与私钥不离开本机 |
 | [rift-mail-triage](rift-mail-triage/) | IMAP 拉邮件 + HTML 草稿 + 按精确 UID 受控发送<br>默认只写草稿；用户明确授权后仅允许 `rift-mail send --uid UID --apply`。发送默认 dry-run，receipt 幂等阻止重复 SMTP，Sent 只读轮询且禁止 `IMAP APPEND`；凭据存 macOS 钥匙串 |
 | [rift-remote-exec](rift-remote-exec/) | 在已注册的远端机器上执行命令，**不经 LLM、不消耗额度**<br>⭐ 用 paseo relay 通道直接开远端终端；附 `rx.sh` 封装（**复用已有终端**、四行协议判完成、**退出码判成败**、自动建/杀终端）与 Windows COMODO 文件锁、ego 脚本三大坑 |
@@ -28,7 +28,7 @@ Personal Agent Hub 的核心 skill 集合。提供跨设备 Agent 交接、浏�
 
 ## 安装 —— 🔴 软链到本仓库，不要 cp
 
-**本仓库是技能源代码。已由 rift-skillmgr 管理的派发、团队、无人值守三项遵循文末的固定提交维护流程。** 各 agent 的 skills 目录全部软链过来，改一处五处生效，
+**本仓库是技能源代码。已由 rift-skillmgr 管理的派发、团队、无人值守、QA 四项遵循文末的固定提交维护流程。** 各 agent 的 skills 目录全部软链过来，改一处五处生效，
 且改动立刻出现在 `git status` 里，不会漏提交。
 
 ```bash
@@ -41,7 +41,7 @@ bash ~/AgentWorkspace/projects/skills/agent-hub-skills/scripts/install-links.sh
 # 等价的内联版本（⚠️ 不要用 rm -rf：本机 rm 被 shim 成 mavis-trash，单次要好几秒）
 REPO=~/AgentWorkspace/projects/skills/agent-hub-skills
 for s in hub-handoff hub-comm browser-preflight db-connect \
-         rift-reap rift-integration-qa rift-egress-relay rift-mail-triage \
+         rift-reap rift-egress-relay rift-mail-triage \
          rift-remote-exec skill-loader pingcode-api; do
   for d in ~/.claude/skills ~/.minimax/skills ~/.agents/skills ~/.codex/skills ~/.codebuddy/skills; do
     [ -d "$d" ] || continue
@@ -50,6 +50,11 @@ for s in hub-handoff hub-comm browser-preflight db-connect \
   done
 done
 ```
+
+⛔ `rift-integration-qa` 由固定版本（pin）管理，**不要**放进上面这段手工软链循环——手工循环没有 pin 保护，会覆盖固定链接。
+安装 QA 必须从**已支持 pin 的版本**执行（走文末的双端更新流程，拉到清单登记的 `pinned_commit`）；
+旧主仓里的安装脚本不认识 pin，照它跑会用主仓当前内容覆盖掉固定版本。
+`scripts/install-links.sh` 按 pin 跳过受管技能，用它安装其余技能即可。
 
 ⚠️ 实际入口以本机为准是 `~/.claude/skills` · `~/.minimax/skills` · `~/.agents/skills` ·
 `~/.codex/skills` · `~/.codebuddy/skills` **五个**。
@@ -121,13 +126,13 @@ rift-mail-triage/scripts/rift-mail send --uid 456 --apply  # 仅在用户明确�
 - `rift-dispatch/model-routing.md` — 模型选择与 provider 路由规则
   > ⚠️ 旧的 `smart-dispatch/model-profiles.json` 已被这两个文件取代。
 
-## 派发、团队和无人值守技能的双端更新
+## 派发、团队、无人值守和 QA 技能的双端更新
 
-这三项由 rift-skillmgr 清单的 source_repo、branch 和 pinned_commit 决定源版本。先提交并推送对应特性分支，再更新维护清单中的完整 SHA。Mac 和 Hub 各运行一次：
+这四项由 rift-skillmgr 清单的 source_repo、branch 和 pinned_commit 决定源版本。先提交并推送对应特性分支，再更新维护清单中的完整 SHA。Mac 和 Hub 各运行一次：
 
 ```bash
 python3 scripts/sync-workflow-skills.py
 python3 scripts/sync-workflow-skills.py --execute
 ```
 
-该命令基于现有维护清单，仅选择 rift-dispatch、rift-team、rift-unattended，按真实安装目录展开可选运行时。执行时验证远端 SHA 与本地分支、只做快进，再调用正式 rift-skillmgr 的 apply 并回读安装点，最后记录完整清单状态。需要使用已登记 SSH 远端时可传 `--remote`。默认分支合入遵循原审查和授权流程。
+该命令基于现有维护清单，仅选择 rift-dispatch、rift-team、rift-unattended、rift-integration-qa，按真实安装目录展开可选运行时。执行时验证远端 SHA 与本地分支、只做快进，再调用正式 rift-skillmgr 的 apply 并回读安装点，最后记录完整清单状态。需要使用已登记 SSH 远端时可传 `--remote`。默认分支合入遵循原审查和授权流程。
