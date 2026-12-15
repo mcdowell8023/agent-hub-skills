@@ -2,15 +2,17 @@
 
 > 现行行为以 `model-catalog.json`、脚本和 [选模与维护](model-routing.md) 为准。以下条目是历史记录，旧型号、旧顺序和旧授权口径不覆盖现行实现。
 
-## 2026-12-15｜OpenCode 自动准入、五型号赠额与 Step Plan 独立授权
+## 2026-12-15｜OpenCode 自动准入、五型号赠额与个人套餐目录授权
 
-- 调度次序统一为严格零计费免费池、已授权 Qoder 非现金赠额、已登记 Pi Step Plan、付费兜底。`--pool free` 只走严格免费；`--pool paid` 跳过赠额和 Step Plan，但仍先试严格免费。
+- 调度次序统一为严格零计费免费池、已授权 Qoder 非现金赠额、已授权个人套餐、付费兜底。`--pool free` 只走严格免费；`--pool paid` 跳过赠额和个人套餐，但仍先试严格免费。
 - OpenCode 接入自动免费池：`route` 用 Paseo 现场精确 ID 准入，不依赖 description；旧 `free-pool` 自行做一次目录校验。探活使用隔离配置读取合成 nonce 文件，要求逐字回读和每个 step 零 cost；成功/失败/共享配额分别缓存，并保留最近 20 条无提示词的耗时记录。
 - `publicOnly` 候选自动跳过；只有独立公开或已脱敏任务才可显式 `--public-input`。显式选择 publicOnly 型号但未确认时返回 `public-input-required`。
 - Qoder 赠额按 `giftPool` 顺序循环，覆盖 GLM、DeepSeek、MiniMax、Qwen、MiMo 五个现场候选。准入要求精确 `modelId`/`cliName` 与现场 `0.10x Credit`，不再用 max 子串误杀 MiniMax；正积分接受，现金费用必须为零。
 - 赠额整批共享 90 秒等待预算并复用同一 CLI 目录；排队转下一型号，不按 45 秒乘五累积。成功缓存 120 秒，普通失败 30 秒，排队/超时至少 300 秒并尊重服务端更晚等待；退役高于缓存。
 - Qoder 探活从当前进程族专属运行日志或结构化 CLI 流识别真实队列，提取 retryAfterSeconds 后早退并终止进程组；普通超时、其他 PID 和 local queued/latest 不误判。ACP 保留显式指定的其他赠额型号，不重置为默认 gfmodel。
-- Pi Step Plan 使用独立 `budget step-plan-grant`，可绑定当前 Paseo 会话/工作区或精确工作项与目录，不扩到其他账号；`step-plan-revoke` 撤销。它排在免费与赠额之后，不要求 Codex 耗尽，也不替代旧应急钱包授权。
+- 旧 Pi Step Plan 使用独立 `budget step-plan-grant`，可绑定当前 Paseo 会话/工作区或精确工作项与目录，不扩到其他账号；`step-plan-revoke` 撤销。它排在免费与赠额之后，不要求 Codex 耗尽，也不替代旧应急钱包授权。
+- 个人套餐改为目录驱动：`CATALOG.plan_keys` 有序声明可登记候选，`CATALOG.legacy_plan_key` 仅定位旧授权的原 Router 型号；`catalog-check --list` 展示两者。新增 MiniMax DeepSeek 与 M4 可选候选，分别暂按一档与三档调度标记，不进入默认个人自动候选，也不作价格或实测结论。MiniMax 保持原生订阅入口，Pi `planEndpoint` 原样保留。
+- 新授权入口为 `budget plan-models`、`plan-grant --model`（可重复，精确顺序）、`plan-show`、`plan-revoke`。旧 `step-plan-grant` 与已存 v1 永远仅原型号；新授权是替换而非追加，未来型号不自动获批，旧型号下架后旧授权失效且不扩大。审查、`--pool free` / `--pool paid` 不使用套餐例外，显式 `--model` 不串候选。
 - `check-child` 单独追加实际 provider、型号、模式、思考档与 matched 到 `child-receipts/<月>.jsonl`，不把观察状态当任务验收。
 - 决定记录增加 `selected` 与白名单 `grantTrigger`；仅 `post-free`/`codex-exhausted` 且已有脱敏 candidates 证据时写入。轨迹保留 `elapsedMs`，逐候选保留 `elapsedMs` 与白名单 `recent` 近期成功率/耗时摘要（兼容 `recentProbe`），原因码覆盖 OpenCode 诊断白名单。文档移除手动候选和只走 gfmodel 的旧现行描述，厂商型号统一回到机器目录。
 

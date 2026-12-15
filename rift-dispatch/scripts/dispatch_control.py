@@ -603,7 +603,8 @@ def check_candidate(key, agent, account, allow_switch=True):
         return {"eligible": False, "reason": type(exc).__name__}
 
 
-SAFE_TRACE_FIELDS = frozenset({"status", "probes", "modelIdentity", "creditSource", "grantTrigger", "elapsedMs"})
+SAFE_TRACE_FIELDS = frozenset({"status", "probes", "modelIdentity", "creditSource", "grantTrigger",
+                                "priority", "tier", "provider", "elapsedMs"})
 SAFE_CANDIDATE_FIELDS = frozenset({
     "stage", "model", "thinking", "thinkingSource", "eligible", "cached", "reason",
     "skipped", "account_action", "accountAction", "probeAttempts", "cooldownSeconds", "cacheRemaining",
@@ -647,6 +648,8 @@ def record_decision(result, task, trace):
            "provider": result.get("provider"), "settings": result.get("settings") or {},
            "tier": result.get("tier"), "free": evidence,
            "selected": result["action"] in {"native-subagent", "create-child", "run-script"}}
+    if result.get("priority") in {"step-plan", "personal-plan"}:
+        row["priority"] = result["priority"]
     if result.get("grantTrigger") in SAFE_GRANT_TRIGGERS and evidence.get("candidates"):
         row["grantTrigger"] = result["grantTrigger"]
     if result.get("labels"):

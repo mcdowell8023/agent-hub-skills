@@ -1,5 +1,6 @@
 """Manage local, work-item-specific WB permissions and inspect current Codex limits."""
 import argparse
+from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -169,14 +170,15 @@ def _paseo_chain(agent_id):
     return chain
 
 
-def make_step_grant(work_item, cwd, scope, expires_at, paseo_agent_id=None):
-    """Create a separate Step Plan permission; never infer it from wallet grants or emergency mode."""
+def _bind_plan_record(work_item, cwd, scope, expires_at, kind, models=None, paseo_agent_id=None):
     root = (Path.home() / 'wb').resolve(strict=True)
     target = Path(cwd).expanduser().resolve(strict=True)
     if not target.is_dir() or not target.is_relative_to(root):
         raise ValueError('Expected a directory inside the local WB workspace.')
-    record = {'kind': 'step-plan-v1', 'model': STEP_PLAN_MODEL, 'work_item': work_item,
-              'cwd': str(target), 'scope': _scope(scope), 'expires_at': _expiry(expires_at)}
+    record = {'kind': kind, 'work_item': work_item, 'cwd': str(target),
+              'scope': _scope(scope), 'expires_at': _expiry(expires_at)}
+    if models is not None:
+        record['models'] = models
     if work_item is not None:
         _target(work_item, target)
         if target != root:
@@ -199,6 +201,133 @@ def make_step_grant(work_item, cwd, scope, expires_at, paseo_agent_id=None):
     return record
 
 
+def make_step_grant(work_item, cwd, scope, expires_at, paseo_agent_id=None):
+    """Create the fixed legacy Step Router V1 permission, independent of catalog key changes."""
+    record = _bind_plan_record(work_item, cwd, scope, expires_at, 'step-plan-v1',
+                               paseo_agent_id=paseo_agent_id)
+    record['model'] = STEP_PLAN_MODEL
+    return record
+
+
+def _plan_key(key):
+    return (isinstance(key, str) and len(key) <= 128
+            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', key) is not None)
+
+
+def _plan_model(key):
+    """Snapshot one catalog-authorized personal model, without wallet-wide aliases."""
+    try:
+        model = CATALOG.models[key]
+        provider = CATALOG.providers[model['provider']]
+        wallet = provider['wallet']
+        if (model['usage'] != 'personal' or provider['billing'] != 'personal'
+                or model.get('creditSource') == 'gift' or not isinstance(wallet, str)
+                or not wallet or not wallet.isprintable() or re.search(r'[*?\[\]\s]', wallet)):
+            return None
+        row = {'key': key, 'spec': CATALOG.spec(key), 'wallet': wallet}
+        if 'planEndpoint' in provider:
+            row['planEndpoint'] = deepcopy(provider['planEndpoint'])
+        return row
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
+def plan_models():
+    """List only the catalog's explicit personal plan keys, in their declared order."""
+    rows = []
+    seen = set()
+    for key in getattr(CATALOG, 'plan_keys', ()):
+        row = _plan_model(key) if _plan_key(key) else None
+        if row is not None and row['spec'] not in seen:
+            rows.append(row)
+            seen.add(row['spec'])
+    return rows
+
+
+def make_plan_grant(work_item, cwd, model_values, scope, expires_at, paseo_agent_id=None):
+    """Replace one binding with an explicitly approved, ordered exact-model snapshot."""
+    if not isinstance(model_values, (list, tuple)) or not model_values:
+        raise ValueError('Expected one or more exact plan models.')
+    allowed_rows = plan_models()
+    allowed = {row['spec']: row for row in allowed_rows}
+    by_key = {row['key']: row for row in allowed_rows}
+    rows = []
+    seen = set()
+    for value in model_values:
+        if not isinstance(value, str) or not value or value != value.strip() or re.search(r'[*?\[\]\s]', value):
+            raise ValueError('Expected an exact plan key or canonical provider/model spec.')
+        row = by_key.get(value)
+        if row is None:
+            key = CATALOG.find(value)
+            row = allowed.get(value)
+            if row is None or key is None or CATALOG.spec(key) != value:
+                raise ValueError('Unknown or non-personal plan model.')
+        if row['spec'] in seen:
+            raise ValueError('Duplicate plan model.')
+        rows.append(deepcopy(row))
+        seen.add(row['spec'])
+    return _bind_plan_record(work_item, cwd, scope, expires_at, 'plan-v2', rows,
+                             paseo_agent_id=paseo_agent_id)
+
+
+def _frozen_models(rows):
+    """Revalidate frozen specs against the current catalog; retired/drifted rows fail closed."""
+    if not isinstance(rows, list):
+        return None
+    result = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) - {'key', 'spec', 'wallet', 'planEndpoint'}:
+            return None
+        if not _plan_key(row.get('key')) or not isinstance(row.get('spec'), str):
+            return None
+        key = CATALOG.find(row['spec'])
+        if key is None or key not in getattr(CATALOG, 'plan_keys', ()) or key not in CATALOG.models:
+            continue
+        if CATALOG.spec(key) != row['spec']:
+            continue
+        current = _plan_model(key)
+        # The short key is descriptive only: exact spec, wallet and endpoint define the grant.
+        if current is None or any(row.get(field) != current.get(field)
+                                  for field in ('spec', 'wallet', 'planEndpoint')):
+            continue
+        if row['spec'] in seen:
+            return None
+        seen.add(row['spec'])
+        result.append(deepcopy(row))
+    return result or None
+
+
+def _plan_result(record):
+    if record['kind'] == 'step-plan-v1':
+        if record.get('model') != STEP_PLAN_MODEL:
+            return None
+        models = [STEP_PLAN_MODEL]
+    else:
+        models = [row['spec'] for row in record['models']]
+    result = dict(record, models=models)
+    return result
+
+
+def save_plan_grant(record):
+    if record.get('kind') == 'step-plan-v1':
+        return save_step_grant(record)
+    if record.get('kind') != 'plan-v2' or not record.get('models'):
+        raise ValueError('Invalid plan grant.')
+    rows = _frozen_models(record['models'])
+    if rows is None or len(rows) != len(record['models']):
+        raise ValueError('Invalid frozen plan models.')
+    path = _step_record_path(record, create=True)
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as tmp:
+        try:
+            json.dump(record, tmp, ensure_ascii=False)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
 def _step_record_path(record, create=False):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     directory = state / 'rift-dispatch' / 'step-plan-grants'
@@ -217,6 +346,22 @@ def save_step_grant(record):
     if record.get('kind') != 'step-plan-v1' or record.get('model') != STEP_PLAN_MODEL:
         raise ValueError('Invalid Step Plan grant.')
     path = _step_record_path(record, create=True)
+    previous = None
+    found = False
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as existing:
+            info = os.fstat(existing.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > 16384):
+                raise ValueError('Invalid existing Step Plan grant.')
+            previous = json.load(existing)
+            found = True
+    except FileNotFoundError:
+        pass
+    if found and (not isinstance(previous, dict)
+                                 or previous.get('kind') != 'step-plan-v1'
+                                 or previous.get('model') != STEP_PLAN_MODEL):
+        raise ValueError('The legacy command cannot replace a plan-v2 grant; revoke it explicitly first.')
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as tmp:
         try:
             json.dump(record, tmp, ensure_ascii=False)
@@ -251,38 +396,46 @@ def _step_records():
             yield path, record
 
 
+def _plan_context(paseo_agent_id, work_item, cwd):
+    root = (Path.home() / 'wb').resolve(strict=True)
+    agent_id = paseo_agent_id or os.environ.get('PASEO_AGENT_ID')
+    chain = _paseo_chain(agent_id) if agent_id else []
+    if work_item is not None:
+        target = _target(work_item, cwd)
+    else:
+        target = Path(cwd).expanduser().resolve(strict=True) if cwd else root
+        if not target.is_relative_to(root) or not chain:
+            return None
+    return root, target, chain
+
+
+def _plan_matches(record, work_item, target, root, chain):
+    if not isinstance(record, dict):
+        return False
+    if work_item is not None:
+        if record.get('work_item') == work_item and record.get('cwd') == target:
+            pass
+        elif record.get('work_item') is None and record.get('cwd') == str(root):
+            pass
+        else:
+            return False
+    elif record.get('work_item') is not None or record.get('cwd') != str(root):
+        return False
+    if record.get('paseo_agent_id'):
+        return (record['paseo_agent_id'] in {row['id'] for row in chain}
+                and record.get('workspace_id') == chain[0]['workspaceId'])
+    return not chain
+
+
 def step_grant_details(paseo_agent_id=None, work_item=None, cwd=None):
     """Read one exact, unexpired Step Plan grant, including same-workspace children."""
     try:
-        root = (Path.home() / 'wb').resolve(strict=True)
-        agent_id = paseo_agent_id or os.environ.get('PASEO_AGENT_ID')
-        chain = _paseo_chain(agent_id) if agent_id else []
-        ancestors = {row['id'] for row in chain}
-        if work_item is not None:
-            target = _target(work_item, cwd)
-        else:
-            target = Path(cwd).expanduser().resolve(strict=True) if cwd else root
-            if not target.is_relative_to(root) or not chain:
-                return None
+        root, target, chain = _plan_context(paseo_agent_id, work_item, cwd)
         records = sorted(_step_records(), key=lambda item: item[1].get('work_item') is None)
         for path, record in records:
             if record.get('kind') != 'step-plan-v1' or record.get('model') != STEP_PLAN_MODEL:
                 continue
-            if work_item is not None:
-                if record.get('work_item') == work_item and record.get('cwd') == target:
-                    pass
-                elif record.get('work_item') is None and record.get('cwd') == str(root):
-                    pass
-                else:
-                    continue
-            else:
-                if record.get('work_item') is not None or record.get('cwd') != str(root):
-                    continue
-            if record.get('paseo_agent_id'):
-                if (record['paseo_agent_id'] not in ancestors
-                        or record.get('workspace_id') != chain[0]['workspaceId']):
-                    continue
-            elif chain:
+            if not _plan_matches(record, work_item, target, root, chain):
                 continue
             try:
                 _expiry(record.get('expires_at'))
@@ -292,6 +445,60 @@ def step_grant_details(paseo_agent_id=None, work_item=None, cwd=None):
             return record
     except (AttributeError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError):
         return None
+
+
+def plan_grant_details(paseo_agent_id=None, work_item=None, cwd=None):
+    """Return one validated exact-model grant, with exact work items taking precedence."""
+    try:
+        root, target, chain = _plan_context(paseo_agent_id, work_item, cwd)
+        if chain is None:
+            return None
+        records = sorted(_step_records(), key=lambda item: item[1].get('work_item') is None)
+        for path, record in records:
+            kind = record.get('kind')
+            if kind not in ('step-plan-v1', 'plan-v2'):
+                continue
+            if not _plan_matches(record, work_item, target, root, chain):
+                continue
+            exact = record.get('work_item') == work_item and record.get('cwd') == target
+            if kind == 'step-plan-v1':
+                if record.get('model') != STEP_PLAN_MODEL:
+                    if exact:
+                        return None
+                    continue
+            else:
+                rows = _frozen_models(record.get('models'))
+                if rows is None:
+                    if exact:
+                        return None
+                    continue
+                record = dict(record, models=rows)
+            try:
+                _expiry(record.get('expires_at'))
+                _scope(record.get('scope'))
+            except ValueError:
+                if exact:
+                    return None
+                continue
+            return _plan_result(record)
+    except (AttributeError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError):
+        return None
+
+
+def revoke_plan_grant(paseo_agent_id=None, work_item=None, cwd=None, exact=False):
+    # Revocation targets the binding itself, even if its models or expiry are no longer valid.
+    root, target, chain = _plan_context(paseo_agent_id, work_item, cwd)
+    for path, record in _step_records():
+        if not _plan_matches(record, work_item, target, root, chain):
+            continue
+        if work_item is not None:
+            if record.get('work_item') != work_item or record.get('cwd') != target:
+                continue
+        elif record.get('work_item') is not None:
+            continue
+        path.unlink(missing_ok=True)
+        break
+    return {'revoked': True}
 
 
 def revoke_step_grant(paseo_agent_id=None, work_item=None, cwd=None, exact=False):
@@ -406,6 +613,18 @@ def main(argv=None):
     show = sub.add_parser('show', help='Read the approved data scope and wallets for an exact work item and cwd.')
     revoke = sub.add_parser('revoke', help='Revoke this directory grant when the work item closes.')
     sub.add_parser('quota', help='Read current local Codex account limits without starting a model turn.')
+    sub.add_parser('plan-models', help='List catalog-authorized personal plan short keys, exact specs and wallets.')
+    plan = sub.add_parser('plan-grant', help='Replace one plan binding with explicit ordered exact models.')
+    plan_show = sub.add_parser('plan-show', help='Read the effective exact-model plan grant.')
+    plan_revoke = sub.add_parser('plan-revoke', help='Revoke one plan binding.')
+    for cmd in (plan, plan_show, plan_revoke):
+        cmd.add_argument('--work-item')
+        cmd.add_argument('--cwd')
+    plan.add_argument('--model', action='append', required=True)
+    plan.add_argument('--scope', required=True, help='User-approved scope. Exclude secrets.')
+    plan.add_argument('--expires-at', help='Optional earlier expiry, ISO 8601 with time zone.')
+    plan.add_argument('--user-approved', action='store_true', required=True,
+                      help='Use only after the user explicitly authorizes these exact models, binding and scope.')
     step = sub.add_parser('step-plan-grant', help='Record explicit Step Plan approval for one local agent or work item.')
     step_revoke = sub.add_parser('step-plan-revoke', help='Revoke one Step Plan permission.')
     step.add_argument('--work-item', help='Exact work item; omit only for a local Paseo agent grant.')
@@ -427,6 +646,16 @@ def main(argv=None):
     try:
         if args.action == 'quota':
             result = codex_exhaustion()
+        elif args.action == 'plan-models':
+            result = plan_models()
+        elif args.action == 'plan-grant':
+            result = make_plan_grant(args.work_item, args.cwd, args.model, args.scope, args.expires_at)
+            save_plan_grant(result)
+        elif args.action == 'plan-show':
+            result = plan_grant_details(work_item=args.work_item, cwd=args.cwd)
+        elif args.action == 'plan-revoke':
+            result = revoke_plan_grant(work_item=args.work_item, cwd=args.cwd,
+                                       exact=args.work_item is not None)
         elif args.action == 'step-plan-grant':
             result = make_step_grant(args.work_item, args.cwd, args.scope, args.expires_at)
             save_step_grant(result)

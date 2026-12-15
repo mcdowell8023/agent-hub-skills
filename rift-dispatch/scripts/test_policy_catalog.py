@@ -423,6 +423,135 @@ class PolicyCatalogTests(unittest.TestCase):
         self.assertEqual(CATALOG.providers["qoderclicn"]["sessionDefault"], "qoder-glm")
         self.assertNotIn("qoder-max", CATALOG.gift)
 
+    def test_plan_candidates_are_explicit_ordered_and_do_not_change_defaults(self):
+        from dispatch_catalog import CATALOG
+        expected = ["step-router", "step-fast", "step-deep", "minimax-fast",
+                    "minimax-deepseek", "minimax-m4"]
+        self.assertEqual(CATALOG.plan_keys, expected)
+        self.assertEqual(CATALOG.legacy_plan_key, "step-router")
+        self.assertEqual(CATALOG.models["minimax-deepseek"]["id"],
+                         "m:minimax:DeepSeek-Flash:v:thinking")
+        self.assertEqual(CATALOG.models["minimax-m4"]["id"],
+                         "m:minimax:MiniMax-M4:v:thinking")
+        self.assertEqual(CATALOG.rank["minimax-deepseek"], 1)
+        self.assertEqual(CATALOG.rank["minimax-m4"], 3)
+        self.assertNotIn("minimax-deepseek", CATALOG.data["personalTiers"]["1"])
+        self.assertNotIn("minimax-m4", CATALOG.data["personalTiers"]["3"])
+        self.assertEqual(CATALOG.data["personalTiers"], {
+            "1": ["minimax-fast", "step-fast", "buddy-fast"],
+            "2": ["buddy-glm", "buddy-deepseek"],
+            "3": ["step-deep"],
+        })
+        self.assertEqual(CATALOG.providers["pi"]["planEndpoint"], {
+            "upstream": "stepfun", "baseUrls": ["https://api.stepfun.com/step_plan"]})
+
+    def test_plan_keys_reject_unranked_ineligible_duplicate_and_wildcard_entries(self):
+        from dispatch_catalog import CATALOG, Catalog
+        cases = {
+            "unknown": ("append", "missing"),
+            "duplicate": ("append", "step-fast"),
+            "wildcard": ("append", "step-*"),
+            "free": ("append", "buddy-free"),
+            "gift": ("append", "qoder-glm"),
+            "upstream": ("append", "codex-read"),
+            "paid-api": ("append", "buddy-fast"),
+            "paid-api-optional": ("append", "minimax-deepseek"),
+            "unranked": ("append", "new-plan-model"),
+            "wrong-rank": ("rank", "step-fast"),
+        }
+        for label, (action, key) in cases.items():
+            with self.subTest(label=label):
+                data = copy.deepcopy(CATALOG.data)
+                if action == "append":
+                    data["plan_keys"].append(key)
+                elif action == "rank":
+                    data["personalOptional"][key] = 4
+                else:
+                    data["models"][key] = {"provider": "pi", "id": "stepfun/new-model",
+                                           "usage": "personal"}
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+
+    def test_legacy_plan_key_cannot_point_at_a_different_candidate(self):
+        from dispatch_catalog import CATALOG, Catalog
+        for key in ("step-fast", "step-*", "missing"):
+            with self.subTest(key=key):
+                data = copy.deepcopy(CATALOG.data)
+                data["legacy_plan_key"] = key
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+
+    def test_retired_legacy_model_can_be_explicitly_disabled_without_fallback(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["legacy_plan_key"] = None
+        data["plan_keys"].remove("step-router")
+        del data["models"]["step-router"]
+        del data["personalOptional"]["step-router"]
+        catalog = Catalog(data)
+        self.assertIsNone(catalog.legacy_plan_key)
+        self.assertNotIn("step-router", catalog.plan_keys)
+        self.assertIsNone(catalog.find("step-router"))
+        self.assertEqual(catalog.plan_keys, ["step-fast", "step-deep", "minimax-fast",
+                                             "minimax-deepseek", "minimax-m4"])
+
+    def test_null_legacy_key_never_selects_another_variable_model(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["legacy_plan_key"] = None
+        data["models"]["router-next"] = {"provider": "pi", "id": "stepfun/router-next",
+                                         "usage": "personal", "variableModel": True}
+        data["personalOptional"]["router-next"] = 2
+        data["plan_keys"].append("router-next")
+        catalog = Catalog(data)
+        self.assertIsNone(catalog.legacy_plan_key)
+        self.assertIn("router-next", catalog.plan_keys)
+
+    def test_new_subscription_model_replays_with_catalog_changes_only(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["new-plan-model"] = {
+            "provider": "pi", "id": "stepfun/new-model", "usage": "personal"}
+        data["personalOptional"]["new-plan-model"] = 2
+        data["plan_keys"].append("new-plan-model")
+        catalog = Catalog(data)
+        self.assertEqual(catalog.plan_keys[-1], "new-plan-model")
+        self.assertEqual(catalog.spec("new-plan-model"), "pi/stepfun/new-model")
+        self.assertNotIn("new-plan-model", catalog.data["personalTiers"]["2"])
+        self.assertEqual(catalog.legacy_plan_key, "step-router")
+
+    def test_native_plan_prefix_and_additional_variable_models(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["router-next"] = {"provider": "pi", "id": "stepfun/router-next",
+                                         "usage": "personal", "variableModel": True}
+        data["personalOptional"]["router-next"] = 2
+        data["plan_keys"].append("router-next")
+        catalog = Catalog(data)
+        self.assertEqual(catalog.legacy_plan_key, "step-router")
+        self.assertIn("router-next", catalog.plan_keys)
+        for value in ("minimax/wrong-prefix", "m:minimax-other:wrong"):
+            with self.subTest(value=value):
+                invalid = copy.deepcopy(data)
+                invalid["models"]["minimax-fast"]["id"] = value
+                with self.assertRaises(ValueError):
+                    Catalog(invalid)
+        invalid = copy.deepcopy(data)
+        invalid["providers"]["minimax-code"]["planNative"] = "yes"
+        with self.assertRaises(ValueError):
+            Catalog(invalid)
+
+    def test_catalog_list_exposes_plan_candidates_without_network(self):
+        with patch.object(sys, "argv", ["dispatch_control", "catalog-check", "--list"]), \
+                patch.object(ctl.subprocess, "run", side_effect=AssertionError("catalog touches network")):
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(ctl.main(), 0)
+        listing = json.loads(output.getvalue())
+        self.assertEqual(listing["plan_keys"], ["step-router", "step-fast", "step-deep",
+                                                "minimax-fast", "minimax-deepseek", "minimax-m4"])
+        self.assertEqual(listing["legacy_plan_key"], "step-router")
+
     def test_catalog_rejects_invalid_opencode_metadata(self):
         from dispatch_catalog import CATALOG, Catalog
         for field, value in (("publicOnly", "yes"), ("id", "hy4-flash-free"),

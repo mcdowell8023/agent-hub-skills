@@ -1,6 +1,6 @@
 # 选模与维护
 
-`model-catalog.json` 是当前派发目录。列出实际模型、可选 provider、免费顺序和套餐层级，使用 `python3 scripts/dispatch_control.py catalog-check --list`。本页说明维护方法；价格、能力与现场对比见各次变更记录。下表中的厂商型号是带日期的选型参照，不是第二份目录；当前可派型号、顺序和 `publicOnly` 仍以机器目录与现场回执为准。
+`model-catalog.json` 是当前派发目录。列出实际模型、可选 provider、免费顺序、套餐层级和可登记的套餐候选，使用 `python3 scripts/dispatch_control.py catalog-check --list`。本页说明维护方法；价格、能力与现场对比见各次变更记录。下表中的厂商型号是带日期的选型参照，不是第二份目录；当前可派型号、顺序和 `publicOnly` 仍以机器目录与现场回执为准。
 
 ## 主脑选型
 
@@ -24,6 +24,7 @@
 | 赠额模型进退或默认赠额型号 | 在 `giftPool` 增删稳定键，并给对应模型写 `creditSource: gift`。当前按目录顺序维护五个赠额候选；是否可用另由本机生命周期与现场 `0.10x Credit` 回执决定，不靠目录开关放行。 |
 | 更换同一供应商的本机 Paseo 注册入口 | 编辑其 `providers.<稳定键>` 的 `primaryHost` 和备选 `hosts`，验证新入口已在对应设备安装并登录。 |
 | 调整默认任务模型、套餐层级、Qoder 会话默认 | 分别修改 `tasks`、`personalTiers` / `personalOptional` 或 Qoder provider 的 `sessionDefault` 引用。 |
+| 增删可登记的个人套餐候选 | 只在 `models` 登记稳定键与供应商 ID，在 `personalTiers` 或 `personalOptional` 给有效 rank，再把键加入 `plan_keys`，实际顺序取用户授权时重复给出的 `--model`。候选 provider 须声明 `planNative: true`（可选 `planModelPrefix` 精确前缀）或有效 `planEndpoint`；目录登记不构成用户授权。 |
 | 接入现有兼容协议的新模型 | 在 `models` 登记一个键，按用途引用到所需的任务或候选列表。全新探活协议或认证格式还需要相应 adapter 和合同测试。 |
 
 例如替换 `models.step-fast` 的供应商版本时，保留 `step-fast`，在该记录更新供应商 ID。将已有、支持免费计费核验的 `buddy-fast` 纳入促销时，只将此键加入 `freePool`；原套餐位置仍可在促销结束后使用。登记为候选不能代替实时准入。供应商采用 CLI 名/模型 ID 两个名称时写在同一条模型记录。
@@ -41,14 +42,14 @@ python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
 1. 严格免费池：按目录顺序检查实时 provider、精确型号、模式、任务例外和思考档。CodeBuddy 要求现场零费率与零费用回执；OpenCode 要求现场精确 ID，并由隔离探活证明逐字读取 nonce 文件且每个 step 零 cost。
 2. Qoder 赠额：仅 `--pool auto` 或显式赠额型号进入，按 `giftPool` 顺序逐个探活；排队转下一型号，整批共享 90 秒等待预算并复用同一份 CLI 目录。
-3. Pi Step Plan：仅 WB 策略、`--pool auto`、非审查任务且存在精确 `step-plan-grant` 时，排在免费与赠额之后、其他付费兜底之前。
+3. 个人套餐：仅 `--pool auto`、非审查任务且存在精确 `plan-grant` 时，按获批的型号与顺序尝试 `plan_keys` 候选，排在免费与赠额之后、其他付费兜底之前。默认不可用回到原兜底；显式 `--model` 不串到其他套餐型号。
 4. 付费兜底：个人按目录套餐层级与显式约束选择；WB 按任务取允许的 Codex 型号。旧应急钱包仍需官方 Codex 耗尽证据与精确工作项授权。
 
-`--pool free` 在严格免费池后停止；`--pool paid` 跳过赠额和 Step Plan，但仍先试严格免费池。显式免费型号只试该型号；显式赠额型号只走赠额，不回退到其他 provider。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
+`--pool free` 在严格免费池后停止；`--pool paid` 跳过赠额和个人套餐，但仍先试严格免费池。显式免费型号只试该型号；显式赠额型号只走赠额，不回退到其他 provider。跨通道同名模型分别核对目录、工具调用、当次费用与数据使用条款。历史成功、菜单可见和厂商免费标签各自只能证明一项。
 
 `publicOnly` 候选自动跳过。只有任务确属独立公开或已脱敏输入时，才显式加 `--public-input`；显式指定 publicOnly 型号但未确认时返回 `public-input-required`。该标志是人工确认，不替代脱敏检查，也不授权把公司、个人或客户资料交给公开端点。
 
-免费候选与已授权赠额的思考档自适应。`--thinking` 请求档在该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行（型号不支持思考参数或默认档无效）就省略思考参数。Step Plan 和付费兜底严格保留请求档位，不自适应。显式型号、零计费验证、授权、任务例外与只读审查的原有规则不变。
+免费候选与已授权赠额的思考档自适应。`--thinking` 请求档在该型号实时支持的档位内直接用，不支持改用实时有效默认档，都不行（型号不支持思考参数或默认档无效）就省略思考参数。已授权个人套餐和付费兜底严格保留请求档位，不自适应。显式型号、零计费验证、授权、任务例外与只读审查的原有规则不变。
 
 ### OpenRouter 候选
 
@@ -90,25 +91,35 @@ OpenCode 自动探活使用隔离 HOME、配置和临时目录，禁用 MCP、�
 
 默认一档在型号或入口不兼容时，按目录顺序继续试同档。同档确实无可用才试二档，回执写实际档位和 fallbackReason。显式 --model、--tier 或 --thinking 不放宽付费约束。升级到更贵档位要在派单说明里写原因。WB 兜底、授权与个人应急钱包、审查隔离和免费优先边界保持原样。
 
-### Pi Step Plan 独立授权
+### 个人套餐精确授权
 
-Pi Step Plan 是免费与赠额之后的已授权优先级，不是旧应急钱包，也不要求 Codex 耗尽。使用独立 `budget step-plan-grant`，状态在 `XDG_STATE_HOME/rift-dispatch/step-plan-grants/`。
+个人套餐是免费与赠额之后的已授权优先级，不是旧应急钱包，也不要求 Codex 耗尽。可登记候选只取 `model-catalog.json` 的 `plan_keys`；它只代表可登记清单，实际尝试顺序来自用户获批的 `--model`，列入目录不等于预授权。MiniMax Code 使用原生订阅入口（`planNative` 与精确 `planModelPrefix`），不伪造 Pi `planEndpoint`；Pi 入口仍严格使用目录中的套餐 endpoint。`personalOptional` 的档位只是调度标记，不代表价格或实测结论。厂商退役旧型号时，将 `legacy_plan_key` 显式设为 `null` 并从 `models`、`personalOptional`、`plan_keys` 移除该项，v1 授权随之失效，绝不隐式改指其他型号。
 
 ```bash
-# 会话授权：省略 --work-item，--cwd 必须是 WB 根；绑定当前 Paseo 会话、工作区和范围
-python3 scripts/dispatch_control.py budget step-plan-grant \
-  --cwd "$WB_ROOT" --scope "$approved_scope" --user-approved
+# 只读列出当前目录允许登记的候选
+python3 scripts/dispatch_control.py budget plan-models
 
-# 工作项授权：精确工作项 + 精确任务目录
-python3 scripts/dispatch_control.py budget step-plan-grant \
-  --work-item "$item" --cwd "$task_dir" --scope "$approved_scope" --user-approved
+# 会话授权：省略 --work-item，--cwd 必须是 WB 根；按用户批准的精确顺序登记
+python3 scripts/dispatch_control.py budget plan-grant \
+  --cwd "$WB_ROOT" --model "$first_approved_key" --model "$second_approved_key" \
+  --scope "$approved_scope" --expires-at "$expiry" --user-approved
+# 只批准一个型号时，可省略第二个 --model。
 
-# 撤销对应授权
-python3 scripts/dispatch_control.py budget step-plan-revoke --cwd "$WB_ROOT"
-python3 scripts/dispatch_control.py budget step-plan-revoke --work-item "$item" --cwd "$task_dir"
+# 工作项授权：精确工作项 + 精确任务目录；不带 --work-item 即会话范围
+python3 scripts/dispatch_control.py budget plan-grant \
+  --work-item "$item" --cwd "$task_dir" --model "$approved_key" \
+  --scope "$approved_scope" --user-approved
+
+# 查看 / 撤销对应授权
+python3 scripts/dispatch_control.py budget plan-show --cwd "$WB_ROOT"
+python3 scripts/dispatch_control.py budget plan-show --work-item "$item" --cwd "$task_dir"
+python3 scripts/dispatch_control.py budget plan-revoke --cwd "$WB_ROOT"
+python3 scripts/dispatch_control.py budget plan-revoke --work-item "$item" --cwd "$task_dir"
 ```
 
-会话授权只覆盖同一 Paseo 工作区及其子会话；工作项授权只覆盖精确工作项和规范化目录。授权绑定本机、用户、会话/工作项与范围，不扩到其他账号、工作区或工作项。`--expires-at` 可设置更早到期，结项或验收结束及时撤销。Step Plan 命中回执带 `priority:"step-plan"`、`stepPlanWorkspaceId` 与 `grantTrigger:"post-free"`；审查任务和 `--pool paid` 明确拒绝。授权只写本机私有状态，不把真实工作项 ID、范围原文或账号资料提交到仓库。
+授权绑定本机、用户、会话/工作项、规范化目录、范围与获批型号，不扩到其他账号、工作区或工作项；不同工作项不串用，精确工作项授权优先于会话授权。获批顺序只用于候选准入，不自动重放已发送的业务请求。命中回执带 `priority:"personal-plan"`（旧授权兼容回执为 `priority:"step-plan"`）与 `grantTrigger:"post-free"`；审查任务、`--pool free` 和 `--pool paid` 明确拒绝。授权只写本机私有状态，不把真实工作项 ID、范围原文或账号资料提交到仓库。
+
+旧 `budget step-plan-grant` 与已存 v1 授权永远仅覆盖 `legacy_plan_key`（`step-router`）原型号。新 `plan-grant` 是替换授权，不是在旧授权上追加；未来新增型号不会自动获批。旧型号下架后旧授权失效，不能借迁移扩大到其他型号。
 
 ### WB 旧应急例外
 
@@ -154,7 +165,7 @@ rsw status <agent> --json     # 读当前生效槽与全部登记槽
 
 Qoder 的 Credits 是赠送的：消耗积分，没有现金支出。机器目录用 `creditSource: gift` 标记这类模型，`freePool` 和 `giftPool` 分开列。`--pool free` 与 `free-pool` 只走 `freePool`，回执要求正积分严格为零；赠额回执核对模型身份与没有现金扣费，接受正积分，不把积分写成 0。
 
-自动调度的顺序是严格免费、赠额、已登记 Step Plan、原有付费兜底。`--pool auto` 在严格免费未命中后，按 `giftPool` 顺序尝试本机已授权赠额，个人范围和工作区范围都支持。`--pool free` 仍只认零计费，`--pool paid` 不走赠额；显式 `--model` 指向赠额型号时只走赠额这条路径，授权不对就返回阻塞，不回退成零积分或别的 provider。
+自动调度的顺序是严格免费、赠额、已登记个人套餐、原有付费兜底。`--pool auto` 在严格免费未命中后，按 `giftPool` 顺序尝试本机已授权赠额，个人范围和工作区范围都支持。`--pool free` 仍只认零计费，`--pool paid` 不走赠额或个人套餐；显式 `--model` 指向赠额型号时只走赠额这条路径，授权不对就返回阻塞，不回退成零积分或别的 provider。
 
 赠额路径要同时满足：本机已用 `qoder-gift enable` 登记用户对现有赠额的明确授权、没有过期、没有退役、当前账号已授权；候选是 `giftPool` 成员，现场目录精确命中 `modelId` 与 `cliName`，描述恰好为 `0.10x Credit`。不使用 `max` 子串过滤，`MiniMax-M3.1-Flash` 不会被误杀。回执必须披露有限且非负的 `total_credits`，实名型号匹配，现金费用为零。
 
@@ -198,7 +209,7 @@ Qoder ACP 同样按这个状态走：已退役时在拉起子进程之前就拒�
 ### 真实入口与并发
 
 - 真实入口是本节命令：`dispatch_control.py route --pool auto ...` 决定通道并落一份决策留证（`XDG_STATE_HOME/rift-dispatch/decisions/<年-月>/<decisionId>.json`，0600），`qoder-gift status/enable/exhaust/disable` 维护本机生命周期，`rsw list/use/status` 管账号槽。
-- 决策留证记下通道、provider、层级、赠额来源、`selected`、白名单 `grantTrigger`、`elapsedMs` 和免费探活轨迹。赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`，付费兜底回执同样带轨迹（状态 `paid-fallback`）。`grantTrigger` 只接受 `post-free` 或 `codex-exhausted`，且轨迹必须已有脱敏 `candidates` 证据；当前 Step Plan 路径写 `post-free`。
+- 决策留证记下通道、provider、层级、赠额来源、`selected`、白名单 `grantTrigger`、`elapsedMs` 和免费探活轨迹。赠额命中时 `creditSource` 为 `gift`，轨迹状态为 `gift-selected`，付费兜底回执同样带轨迹（状态 `paid-fallback`）。`grantTrigger` 只接受 `post-free` 或 `codex-exhausted`，且轨迹必须已有脱敏 `candidates` 证据；个人套餐路径写 `post-free`。
 - 轨迹逐候选记录实际思考档与来源（请求档 / 型号默认档 / 省略）、跳过原因码、缓存命中、冷却时长、`elapsedMs` 与 `recent` 近期成功率/耗时摘要（兼容字段 `recentProbe`）。`recent` 由 `workflow_route` 通过白名单统计构造，只含 window、count、successes、successRate、avgDurationMs、lastDurationMs。原因码覆盖 OpenCode 诊断白名单，不写原始报错或敏感字段。
 - 免费与赠额回执按账号/启动槽与型号加锁复用，同一目标上的并发派单只发一次真实请求。复用 TTL 按探测完成时刻起算：免费成功 300 秒、普通失败 60 秒；赠额成功 120 秒、普通失败 30 秒；明确排队或探活超时（45s）冷却至少 300 秒（`isQueued:false` 不算排队），队列冷却取服务端 `retryAfterSeconds` 与 300 秒的较大值。服务端给出更晚的 reset 时刻时以服务端为准，缓存命中回报剩余秒数（`cacheRemaining`）。回执只选自己型号，`eligible` 为真且 model 严格匹配，错型号不选。排队不当余额耗尽，账号切换按启动槽隔离，退役仍高于缓存。生命周期写入用独占锁，槽标记互不覆盖，决策留证按次分文件互不串写。
 

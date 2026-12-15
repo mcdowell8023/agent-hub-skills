@@ -10,7 +10,8 @@ import sys
 import time
 
 from dispatch_catalog import CATALOG
-from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets, step_grant_details, STEP_PLAN_MODEL
+import dispatch_grants
+from dispatch_grants import codex_exhaustion, grant_details, permitted_wallets
 from gift_credits import is_enabled as gift_active, is_retired as gift_retired
 from opencode_probe import REASONS as OPENCODE_REASONS
 import probe_stats
@@ -35,6 +36,8 @@ SAFE_REASONS = frozenset({
     "opencode-shared-limit",
     "step-plan-grant-required", "step-plan-grant-invalid", "step-plan-not-authorized-for-review",
     "step-plan-not-authorized-for-paid-pool", "step-plan-not-available",
+    "personal-plan-not-authorized-for-review", "personal-plan-not-authorized-for-paid-pool",
+    "personal-plan-not-available", "provider-not-available", "model-not-authorized-for-tier",
 }) | OPENCODE_REASONS
 
 
@@ -197,6 +200,37 @@ def paid_candidates(policy, task, tier, only, authorize_provider, *, work_item=N
     return {"specs": [CATALOG.spec(key)], "tier": None, "scope": "workspace"}
 
 
+def approved_plan_keys(details):
+    """Resolve only exact, catalogued personal specs in the user's approved order."""
+    if not isinstance(details, dict) or details.get("kind") not in {"step-plan-v1", "plan-v2"}:
+        return [], None
+    kind = details["kind"]
+    specs = details.get("models")
+    if kind == "step-plan-v1":
+        legacy = getattr(CATALOG, "legacy_plan_key", None)
+        if legacy not in CATALOG.models:
+            return [], kind
+        if specs is None and isinstance(details.get("model"), str):
+            specs = [details["model"]]
+        if specs != [CATALOG.spec(legacy)]:
+            return [], kind
+    if not isinstance(specs, list):
+        return [], kind
+    allowed = set(getattr(CATALOG, "plan_keys", ()))
+    keys = []
+    for spec in specs:
+        if not isinstance(spec, str):
+            continue
+        key = CATALOG.find(spec)
+        if key not in allowed or key not in CATALOG.models:
+            continue
+        row = CATALOG.models[key]
+        if row.get("usage") != "personal" or CATALOG.spec(key) != spec or key in keys:
+            continue
+        keys.append(key)
+    return keys, kind
+
+
 def prepare(specs, providers, models, effort, explicit_effort=False, inspect_only=False,
             flex_thinking=False):
     skipped = []
@@ -208,6 +242,7 @@ def prepare(specs, providers, models, effort, explicit_effort=False, inspect_onl
         for host in variants:
             info = providers.get(host, {})
             if info.get("status") != "available":
+                skipped.append([host, model, "provider-not-available"])
                 continue
             actual = next((row for row in models(host) if row.get("id") == model), None)
             if actual is None:
@@ -606,30 +641,57 @@ def route(argv, free_probe, record=None, gift_probe=None):
                 reason = safe_reason(receipt.get("reason")) if isinstance(receipt, dict) else None
                 if reason in {"qoder-gift-credits-exhausted", "gift-slot-not-authorized", "qoder-gift-not-authorized"}:
                     break
-    # Step Plan is an explicitly approved post-free/post-gift priority, never a
-    # reason to skip either zero-cost path and never a PAYG or review authorization.
-    step_key = CATALOG.find(STEP_PLAN_MODEL)
-    if (policy.get("rule") and (args.model is None or key == step_key)
-            and args.pool == "auto" and args.task != "review"):
-        step = step_grant_details(work_item=args.work_item, cwd=args.cwd)
-        if step:
-            step_plan = prepare([STEP_PLAN_MODEL], providers(), models,
-                                args.thinking or CATALOG.tasks[args.task]["thinking"],
-                                bool(args.thinking), False)
-            if step_plan.get("action") == "create-child":
-                step_plan.update(scope="workspace", tier=CATALOG.rank.get(step_key, 1), priority="step-plan",
-                                 grantTrigger="post-free", stepPlanWorkspaceId=step.get("workspace_id"))
-                if args.work_item:
-                    step_plan["workItem"] = args.work_item
-                trace.update(status="step-plan-selected", grantTrigger="post-free")
-                return finish(review_constraints(step_plan, args.task))
-            trace.setdefault("candidates", []).append(
-                {"stage": "step-plan", "model": STEP_PLAN_MODEL, "skipped": "step-plan-not-available"})
-    if key == step_key and policy.get("rule"):
+    # Approved personal plans are an ordered post-free/post-gift priority. The
+    # grant supplies the order; catalog tiers and provider endpoints remain hard limits.
+    plan_key = key if key in set(getattr(CATALOG, "plan_keys", ())) else None
+    legacy_key = getattr(CATALOG, "legacy_plan_key", None)
+    if policy.get("rule") and plan_key:
+        prefix = "step-plan" if plan_key == legacy_key else "personal-plan"
         if args.task == "review":
-            return {"action": "blocked", "reason": "step-plan-not-authorized-for-review"}
+            return {"action": "blocked", "reason": prefix + "-not-authorized-for-review"}
         if args.pool == "paid":
-            return {"action": "blocked", "reason": "step-plan-not-authorized-for-paid-pool"}
+            return {"action": "blocked", "reason": prefix + "-not-authorized-for-paid-pool"}
+    if (policy.get("rule") and (args.model is None or plan_key)
+            and args.pool == "auto" and args.task != "review"):
+        details = dispatch_grants.plan_grant_details(work_item=args.work_item, cwd=args.cwd)
+        approved, kind = approved_plan_keys(details)
+        if plan_key:
+            approved = [candidate for candidate in approved if candidate == plan_key]
+        if args.tier is not None:
+            approved = [candidate for candidate in approved if CATALOG.rank.get(candidate) == args.tier]
+        if approved:
+            legacy = kind == "step-plan-v1"
+            stage = "step-plan" if legacy else "personal-plan"
+            priority = "step-plan" if legacy else "personal-plan"
+            unavailable = "step-plan-not-available" if legacy else "personal-plan-not-available"
+            last_plan = None
+            for candidate in approved:
+                spec = CATALOG.spec(candidate)
+                if args.tier is not None and CATALOG.rank.get(candidate) != args.tier:
+                    trace.setdefault("candidates", []).append(
+                        {"stage": stage, "model": spec, "skipped": "model-not-authorized-for-tier"})
+                    continue
+                last_plan = prepare([spec], providers(), models,
+                                    args.thinking or CATALOG.tasks[args.task]["thinking"],
+                                    bool(args.thinking), False)
+                if note_plan(stage, last_plan):
+                    last_plan.update(scope="workspace", tier=CATALOG.rank.get(candidate),
+                                     priority=priority, grantTrigger="post-free")
+                    workspace_id = details.get("workspace_id")
+                    if workspace_id:
+                        last_plan["stepPlanWorkspaceId" if legacy else "planWorkspaceId"] = workspace_id
+                    if args.work_item:
+                        last_plan["workItem"] = args.work_item
+                    trace.update(status=stage + "-selected", grantTrigger="post-free",
+                                 priority=priority, tier=last_plan["tier"],
+                                 provider=last_plan["provider"])
+                    return finish(review_constraints(last_plan, args.task))
+                if not last_plan.get("skipped"):
+                    trace.setdefault("candidates", []).append(
+                        {"stage": stage, "model": spec, "skipped": unavailable})
+            # A named v2 plan is a hard selection: incompatibility cannot buy another subscription.
+            if args.model and not legacy:
+                return finish(last_plan or {"action": "unavailable", "reason": unavailable})
     if args.pool == "free" or explicit_free:
         result = {"action":"unavailable","reason":"no-eligible-free-model"}
         result = dict(result, creditSource="gift") if explicit_gift else result

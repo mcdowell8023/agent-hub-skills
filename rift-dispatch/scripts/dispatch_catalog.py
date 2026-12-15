@@ -59,6 +59,13 @@ class Catalog:
                 aliases.append(provider)
             if info["billing"] == "personal":
                 require(bool(info["wallet"]), f"missing wallet for {provider}")
+            if "planNative" in info:
+                require(type(info["planNative"]) is bool and not info.get("planEndpoint")
+                        and info["billing"] == "personal" and bool(info.get("wallet")),
+                        f"invalid native plan provider: {provider}")
+            if "planModelPrefix" in info:
+                require(isinstance(info["planModelPrefix"], str) and info["planModelPrefix"]
+                        and "/" not in info["planModelPrefix"], f"invalid plan model prefix: {provider}")
             if "planEndpoint" in info:
                 endpoint = info["planEndpoint"]
                 require(info["billing"] == "personal" and isinstance(endpoint["upstream"], str)
@@ -157,6 +164,24 @@ class Catalog:
             require(key not in self.rank and type(n) is int and n in self.tiers
                     and self.models[key]["usage"] == "personal", f"invalid personal reference: {key}")
             self.rank[key] = n
+        self.plan_keys = names(data["plan_keys"], "plan_keys")
+        self.legacy_plan_key = data["legacy_plan_key"]
+        if self.legacy_plan_key is not None:
+            require(isinstance(self.legacy_plan_key, str) and self.legacy_plan_key in self.plan_keys,
+                    "invalid legacy plan key")
+            require(self.models[self.legacy_plan_key].get("variableModel") is True,
+                    "legacy plan key must identify the variable model")
+        for key in self.plan_keys:
+            require(re.fullmatch(r"[a-z0-9][a-z0-9._-]*", key), f"invalid plan key: {key}")
+            model = self.models[key]
+            info = self.providers[model["provider"]]
+            prefix = info.get("planModelPrefix", "")
+            require(model["usage"] == "personal" and info["billing"] == "personal"
+                    and bool(info.get("wallet"))
+                    and (info.get("planNative") is True or bool(info.get("planEndpoint")))
+                    and (not prefix or model["id"].startswith(prefix))
+                    and not info.get("probe") and key in self.rank,
+                    f"invalid plan candidate: {key}")
         for task, rule in self.tasks.items():
             require(self.models[rule["workspaceModel"]]["usage"] == "upstream", f"invalid workspace model: {task}")
             tier = rule["personalTier"]
@@ -217,6 +242,8 @@ def catalog_check(argv):
                                         "hosts": catalog.hosts(row["provider"])}
                                   for key, row in catalog.models.items()},
                           freePool=catalog.free, giftPool=catalog.gift,
+                          plan_keys=catalog.plan_keys,
+                          legacy_plan_key=catalog.legacy_plan_key,
                           personalTiers=catalog.tiers,
                           personalOptional=catalog.data["personalOptional"])
         print(json.dumps(report, indent=2 if args.list else None))

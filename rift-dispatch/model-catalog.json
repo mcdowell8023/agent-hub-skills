@@ -1,5 +1,14 @@
 {
   "version": 2,
+  "plan_keys": [
+    "step-router",
+    "step-fast",
+    "step-deep",
+    "minimax-fast",
+    "minimax-deepseek",
+    "minimax-m4"
+  ],
+  "legacy_plan_key": "step-router",
   "providers": {
     "codebuddy-code": {
       "billing": "personal",
@@ -76,6 +85,8 @@
     "minimax-code": {
       "billing": "personal",
       "wallet": "minimax-code",
+      "planNative": true,
+      "planModelPrefix": "m:minimax:",
       "hosts": [],
       "aliases": [],
       "modes": [
@@ -345,6 +356,16 @@
       "id": "m:minimax:MiniMax-M3.1-Flash:v:thinking",
       "usage": "personal"
     },
+    "minimax-deepseek": {
+      "provider": "minimax-code",
+      "id": "m:minimax:DeepSeek-Flash:v:thinking",
+      "usage": "personal"
+    },
+    "minimax-m4": {
+      "provider": "minimax-code",
+      "id": "m:minimax:MiniMax-M4:v:thinking",
+      "usage": "personal"
+    },
     "step-fast": {
       "provider": "pi",
       "id": "stepfun/step-3.7-flash",
@@ -514,6 +535,8 @@
     ]
   },
   "personalOptional": {
-    "step-router": 1
+    "step-router": 1,
+    "minimax-deepseek": 1,
+    "minimax-m4": 3
   }
 }
