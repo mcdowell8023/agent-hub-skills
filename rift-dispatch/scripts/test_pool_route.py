@@ -354,7 +354,7 @@ class PoolRouteTests(unittest.TestCase):
             with patch.object(routing, 'gift_active', return_value=False), \
                     patch.object(routing, 'json_command', side_effect=self.inventory()), \
                     patch.object(routing, 'codex_exhaustion', return_value={'reset_at': 'later'}):
-                grants._record_path('DEMO-1', str(target)).unlink()
+                grants._record_path('DEMO-1', record['cwd']).unlink()
                 no_evidence = routing.route(argv, probe)
             self.assertEqual(no_evidence['reason'], 'work-item-grant-required')
 
