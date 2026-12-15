@@ -688,3 +688,133 @@ class PersonalTraceTests(ThinkingAdaptationTests):
         unknown = self.trace_for(lambda agent, mid: {
             "eligible": False, "reason": "unlisted-reason-code"})
         self.assertNotIn("reason", unknown)
+
+
+class DecisionAttributionTests(unittest.TestCase):
+    """A decision owns only the child whose rift.decision label matches exactly."""
+
+    PLAN = {"decisionId": "d1", "provider": "pi/stepfun/step-5",
+            "settings": {"thinkingOptionId": "high"}}
+    ROW = {"Id": "child-1", "Status": "running", "Provider": "pi", "Model": "stepfun/step-5",
+           "Thinking": "high", "ParentAgentId": "parent", "PendingPermissions": []}
+
+    def plan(self, **extra):
+        return dict(self.PLAN, **extra)
+
+    def row(self, **extra):
+        return dict(self.ROW, **extra)
+
+    def state(self, plan=None, row=None, labels=None):
+        return child_state(plan or self.plan(), row or self.row(), "parent", labels)
+
+    def test_matching_decision_label_is_accepted(self):
+        state = self.state(labels={"rift.decision": "d1"})
+        self.assertEqual(state["action"], "running")
+
+    def test_missing_decision_label_is_a_mismatch(self):
+        state = self.state()
+        self.assertEqual(state["action"], "decision-mismatch")
+        self.assertFalse(state["matched"])
+
+    def test_wrong_decision_label_is_a_mismatch(self):
+        state = self.state(labels={"rift.decision": "other"})
+        self.assertEqual(state["action"], "decision-mismatch")
+        self.assertFalse(state["matched"])
+
+    def test_invalid_decision_label_is_a_mismatch(self):
+        for value in (None, 17, ["d1"], {"id": "d1"}):
+            with self.subTest(value=value):
+                state = self.state(labels={"rift.decision": value})
+                self.assertEqual(state["action"], "decision-mismatch")
+
+    def test_legacy_plan_without_decision_id_stays_compatible(self):
+        legacy = {"provider": "pi/stepfun/step-5", "settings": {"thinkingOptionId": "high"}}
+        state = self.state(plan=legacy)
+        self.assertEqual(state["action"], "running")
+
+    def test_empty_decision_id_is_treated_as_legacy(self):
+        state = self.state(plan=self.plan(decisionId=""))
+        self.assertEqual(state["action"], "running")
+
+    def test_parent_ownership_still_wins_over_the_decision_label(self):
+        state = self.state(row=self.row(ParentAgentId="other"))
+        self.assertEqual(state["action"], "wrong-owner")
+
+    def test_labels_are_taken_from_the_inspected_row_when_present(self):
+        import workflow_route
+        row = self.row(Labels={"rift.decision": "d1"})
+        self.assertEqual(workflow_route.child_labels(row, "child-1", "d1"),
+                         {"rift.decision": "d1"})
+
+    def test_lowercase_labels_key_is_accepted(self):
+        import workflow_route
+        row = self.row(labels={"rift.decision": "d1"})
+        self.assertEqual(workflow_route.child_labels(row, "child-1", "d1"),
+                         {"rift.decision": "d1"})
+
+    def test_decision_label_is_read_from_the_agent_listing_when_inspect_omits_it(self):
+        import workflow_route
+        listing = [{"id": "child-1", "labels": {"rift.decision": "d1"}}]
+        with patch("workflow_route.json_command", side_effect=self.commands(listing)):
+            labels = workflow_route.child_labels(self.row(), "child-1", "d1")
+        self.assertEqual(labels, {"rift.decision": "d1"})
+
+    def test_listing_entry_for_another_agent_is_not_trusted(self):
+        import workflow_route
+        listing = [{"id": "child-2", "labels": {"rift.decision": "d1"}}]
+        with patch("workflow_route.json_command", side_effect=self.commands(listing)):
+            labels = workflow_route.child_labels(self.row(), "child-1", "d1")
+        self.assertEqual(labels, {})
+
+    def test_listing_is_queried_with_the_exact_decision_label(self):
+        import workflow_route
+        seen = []
+        def command(args):
+            seen.append(args)
+            return []
+        with patch("workflow_route.json_command", side_effect=command):
+            workflow_route.child_labels(self.row(), "child-1", "d1")
+        self.assertIn("--label", seen[0])
+        self.assertIn("rift.decision=d1", seen[0])
+        self.assertIn("--global", seen[0])
+        self.assertIn("--all", seen[0])
+
+    def commands(self, listing):
+        def command(args):
+            if "agent" in args and "ls" in args:
+                return listing
+            return self.row()
+        return command
+
+
+class ChildReceiptAttributionTests(unittest.TestCase):
+    """The receipt names the inspected child, not the parent session."""
+
+    def test_receipt_records_the_inspected_child_id(self):
+        import workflow_route
+        plan = {"decisionId": "d1", "provider": "pi/stepfun/step-5",
+                "settings": {"thinkingOptionId": "high"}}
+        row = {"Id": "child-9", "Status": "running", "Provider": "pi", "Model": "stepfun/step-5",
+               "Thinking": "high", "ParentAgentId": "parent", "PendingPermissions": [],
+               "Labels": {"rift.decision": "d1"}}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(tmp) / "state"),
+                                        "PASEO_AGENT_ID": "parent-session"}), \
+                patch.object(workflow_route, "json_command", return_value=row):
+            receipt = workflow_route.child_receipt(plan, row, {"action": "running"}, "child-9")
+        self.assertEqual(receipt["childId"], "child-9")
+        self.assertTrue(receipt["matched"])
+
+    def test_receipt_is_not_matched_for_a_decision_mismatch(self):
+        import workflow_route
+        plan = {"decisionId": "d1", "provider": "pi/stepfun/step-5",
+                "settings": {"thinkingOptionId": "high"}}
+        row = {"Id": "child-9", "Status": "running", "Provider": "pi", "Model": "stepfun/step-5",
+               "Thinking": "high", "ParentAgentId": "parent", "PendingPermissions": []}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": str(Path(tmp) / "state"),
+                                        "PASEO_AGENT_ID": "parent-session"}), \
+                patch.object(workflow_route, "json_command", return_value=row):
+            receipt = workflow_route.child_receipt(
+                plan, row, {"action": "decision-mismatch", "matched": False}, "child-9")
+        self.assertFalse(receipt["matched"])

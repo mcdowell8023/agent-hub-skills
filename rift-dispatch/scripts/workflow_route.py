@@ -322,7 +322,37 @@ def resolve(policy, task, providers, models, *, tier=None, thinking=None, only=N
     return review_constraints(result, task)
 
 
-def child_state(decision, row, parent=None):
+def agent_labels(agent_id, decision_id):
+    """Read one agent's labels by exact id; never trust a partial or fuzzy match."""
+    if not isinstance(agent_id, str) or not agent_id:
+        return {}
+    cmd = ["paseo", "agent", "ls", "--global", "--all", "--json"]
+    if isinstance(decision_id, str) and decision_id:
+        cmd += ["--label", "rift.decision=" + decision_id]
+    try:
+        rows = json_command(cmd)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if isinstance(row, dict) and row.get("id") == agent_id:
+            labels = row.get("labels")
+            return labels if isinstance(labels, dict) else {}
+    return {}
+
+
+def child_labels(row, agent_id, decision_id):
+    """Labels of the inspected child: the inspected row first, then the agent listing."""
+    if isinstance(row, dict):
+        for key in ("Labels", "labels"):
+            labels = row.get(key)
+            if isinstance(labels, dict):
+                return labels
+    return agent_labels(agent_id, decision_id)
+
+
+def child_state(decision, row, parent=None, labels=None):
     if not isinstance(decision, dict):
         return {"action": "invalid-decision", "reason": "decision-not-an-object"}
     settings = decision.get("settings")
@@ -349,10 +379,15 @@ def child_state(decision, row, parent=None):
     mismatch = [key for key, value in expected.items() if row.get(key) != value]
     if mismatch:
         return {"action":"settings-mismatch","fields":mismatch}
+    decision_id = decision.get("decisionId")
+    if isinstance(decision_id, str) and decision_id:
+        label = labels.get("rift.decision") if isinstance(labels, dict) else None
+        if not isinstance(label, str) or label != decision_id:
+            return {"action":"decision-mismatch","matched":False}
     return {"action":row.get("Status") or "unknown"}
 
 
-def child_receipt(plan, row, status):
+def child_receipt(plan, row, status, child_id=None):
     """Persist bounded, non-identifying observation facts for local statistics."""
     provider = plan.get("provider") if isinstance(plan, dict) else None
     expected_provider, _, expected_model = provider.partition("/") if isinstance(provider, str) else ("", "", "")
@@ -365,6 +400,7 @@ def child_receipt(plan, row, status):
     actual_mode = row.get("Mode") if isinstance(row, dict) else None
     actual_thinking = row.get("Thinking") if isinstance(row, dict) else None
     matched = (status.get("action") in {"running", "finished", "idle"}
+               and status.get("matched") is not False
                and expected_provider == actual_provider and expected_model == actual_model
                and (not expected_mode or expected_mode == actual_mode)
                and (not expected_thinking or expected_thinking == actual_thinking))
@@ -372,7 +408,7 @@ def child_receipt(plan, row, status):
         return value if isinstance(value, str) and len(value) <= 256 and value.isprintable() else None
     receipt = {"at": datetime.now(timezone.utc).isoformat(),
                "decisionId": bounded(plan.get("decisionId")) if isinstance(plan, dict) else None,
-               "childId": bounded(os.environ.get("PASEO_AGENT_ID")),
+               "childId": bounded(child_id),
                "expectedProvider": bounded(expected_provider), "expectedModel": bounded(expected_model),
                "actualProvider": bounded(actual_provider), "actualModel": bounded(actual_model),
                "expectedMode": bounded(expected_mode), "actualMode": bounded(actual_mode),
@@ -404,10 +440,13 @@ def check_child(argv):
     deadline = time.monotonic() + args.wait
     while True:
         row = json_command(["paseo","inspect",args.id,"--json"])
-        status = child_state(plan, row, args.parent)
+        # The inspected row may omit labels; fall back to the exact agent id it reports.
+        child_id = row.get("Id") if isinstance(row, dict) and row.get("Id") else args.id
+        labels = child_labels(row, child_id, plan.get("decisionId"))
+        status = child_state(plan, row, args.parent, labels)
         remaining = deadline - time.monotonic()
         if status["action"] not in ("running","initializing","starting") or remaining <= 0:
-            child_receipt(plan, row, status)
+            child_receipt(plan, row, status, child_id)
             return status
         time.sleep(min(10,remaining))
 

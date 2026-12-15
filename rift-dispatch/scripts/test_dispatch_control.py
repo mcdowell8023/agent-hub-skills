@@ -316,7 +316,8 @@ class DecisionFileAndDelegationTests(unittest.TestCase):
         from workflow_route import child_state
         state = child_state(row, {"Status": "running", "PendingPermissions": [],
                                   "Provider": "codex", "Model": "gpt-6-luna",
-                                  "Mode": "full-access", "Thinking": "medium"})
+                                  "Mode": "full-access", "Thinking": "medium"},
+                             labels={"rift.decision": did})
         self.assertEqual(state["action"], "running")
 
     def test_existing_requires_explicit_parent_delegation(self):

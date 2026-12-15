@@ -36,10 +36,16 @@ REASON_CODE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 GIFT_EXHAUSTED = "gift-balance-exhausted"
 
 # Public, per-window or transient conditions never prove gift credits ran out.
+# A bare HTTP 429 is not listed here: on its own it carries no gift or account
+# evidence, so the positive checks below still ignore it, while an explicit
+# account-attributed gift balance is allowed through when prefixed with 429.
+# Shared, queued and time-windowed limits are excluded here and never pass.
 TRANSIENT = re.compile(
     r"organization|workspace|service[- ]wide|per[- ]ip|concurren|"
-    r"isqueued|resource_limit|retryafterseconds|rate[_ -]?limit|http\s*429|"
-    r"排队|队列|五小时|five[- ]hour|single[- ]slot|单槽|名额|并发|频率", re.I)
+    r"isqueued|resource_limit|retryafterseconds|rate[_ -]?limit|"
+    r"window|shared|queue|per\s+(?:minute|second|hour|day)|"
+    r"排队|队列|五小时|five[- ]hour|共享|今日|daily|today|"
+    r"single[- ]slot|单槽|名额|并发|频率", re.I)
 # A usage report is not an exhaustion: "Plan Credits Used 0/0, Add-on Credits Used 1/600".
 # A used-of-total ratio always reads as a report, never as a balance that is gone.
 USAGE_REPORT = re.compile(
@@ -55,16 +61,25 @@ GIFT_SOURCE = re.compile(r"赠额|赠送|附加|addon|add[- ]?on|gift", re.I)
 PER_ACCOUNT_GIFT = re.compile(
     r"gift\s+credits?|add[- ]?on\s+credits?|赠额|赠送额度|附加额度|赠送积分", re.I)
 ACCOUNT_SCOPE = re.compile(r"账号|账户|帐户|个人|用户|余额|额度|balance|account|personal|your|quota", re.I)
+# A complete zero value: a standalone 0, optionally with only zeros after the
+# decimal point. "0" and "0.00" are zero; "0.5", "10.0" and "100" are not.
+ZERO = r"(?<![\d.])0(?:\.0+)?(?!\.?\d)"
+# Clause boundaries keep a separate claim from being attributed to the gift.
+# A period before a digit is a decimal point, not a clause boundary.
+CLAUSE_SPLIT = re.compile(r"[;；,，。!?！？\n]|\.(?!\d)")
 # The balance itself is gone, not merely reported as used.
 BALANCE_ZERO = re.compile(
     r"用尽|用完|耗尽|exhausted|depleted|insufficient|"
-    r"余额\s*(?:为|是|:)?\s*0(?!\d)|remaining\s*(?:is|:|=)?\s*0(?!\d)|"
-    r"balance\s*(?:is|:|=)?\s*0(?!\d)|credits?\s*[:：]\s*0(?!\d)|"
-    r"\b0\s*(?:remaining|left)\b|"
+    r"余额\s*(?:为|是|:)?\s*" + ZERO +
+    r"|remaining\s*(?:is|:|=)?\s*" + ZERO +
+    r"|balance\s*(?:is|:|=)?\s*" + ZERO +
+    r"|credits?\s*[:：]\s*" + ZERO +
+    r"|" + ZERO + r"\s*(?:remaining|left)\b|"
     r"no\s+\w*\s*credits?\s+(?:remaining|left)", re.I)
 # An explicit denial is the opposite of an exhaustion: "credits are not exhausted".
 NEGATED = re.compile(
     r"not\s+(?:yet\s+|already\s+|been\s+)*(?:exhausted|depleted|used\s*up|run\s*out)|"
+    r"still\s+available|"
     r"未耗尽|未用尽|未用完|没有耗尽|没有用尽|没有用完|仍有余额|还有余额|尚有余额", re.I)
 
 
@@ -530,7 +545,10 @@ def explicit_balance_exhaustion(diagnostic):
         return False
     if not GIFT_SOURCE.search(diagnostic):
         return False
-    if not BALANCE_ZERO.search(diagnostic):
+    # Each clause must carry its own gift source and exhaustion. An exhaustion
+    # word in another clause, such as "request quota exhausted", does not count.
+    if not any(GIFT_SOURCE.search(part) and BALANCE_ZERO.search(part)
+               for part in CLAUSE_SPLIT.split(diagnostic)):
         return False
     return bool(PER_ACCOUNT_GIFT.search(diagnostic) or ACCOUNT_SCOPE.search(diagnostic))
 

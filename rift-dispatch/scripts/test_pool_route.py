@@ -361,8 +361,9 @@ class PoolRouteTests(unittest.TestCase):
 class ChildReceiptTests(unittest.TestCase):
     def test_child_receipt_records_mismatch_without_raw_fields(self):
         plan = {"decisionId": "d1", "provider": "pi/stepfun/step-router-v1", "settings": {}}
-        row = {"Status": "running", "Provider": "pi", "Model": "stepfun/step-5",
-               "PendingPermissions": [], "ParentAgentId": "parent", "Prompt": "private"}
+        row = {"Id": "child", "Status": "running", "Provider": "pi", "Model": "stepfun/step-5",
+               "PendingPermissions": [], "ParentAgentId": "parent", "Prompt": "private",
+               "Labels": {"rift.decision": "d1"}}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "HOME": tmp, "XDG_STATE_HOME": str(Path(tmp) / "state")}), \
                 patch.object(routing, "json_command", return_value=row):

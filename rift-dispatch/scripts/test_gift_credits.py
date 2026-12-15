@@ -415,6 +415,7 @@ class ExhaustionSignalTests(unittest.TestCase):
         for diagnostic in ("Add-on gift credits exhausted",
                            "赠额余额耗尽",
                            "赠送额度已用完",
+                           "已用完本账户赠送额度",
                            "your gift credit balance is exhausted",
                            "Add-on Credits: 0 remaining",
                            "no gift credits left"):
@@ -460,6 +461,101 @@ class ExhaustionSignalTests(unittest.TestCase):
         self.assertEqual(row.get("reason"), "gift-balance-exhausted")
         self.assertNotIn("first", json.dumps(row))
         self.assertNotIn("second", json.dumps(row))
+
+    def test_http_429_prefix_does_not_hide_account_gift_exhaustion(self):
+        # A 429 status code must not override an explicit, account-attributed
+        # gift balance that is actually gone.
+        for diagnostic in (
+            "HTTP 429 your gift credit balance is exhausted",
+            "HTTP 429 Add-on gift credits exhausted",
+            "HTTP 429 赠额余额耗尽",
+            "HTTP 429 no gift credits left",
+            "HTTP 429 Add-on Credits: 0 remaining",
+            "HTTP 429 已用完本账户赠送额度",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertTrue(gift.explicit_balance_exhaustion(diagnostic))
+
+    def test_http_429_shared_queue_window_and_partial_zero_stay_ignored(self):
+        # A 429 status code must not turn a shared, queued, periodic or partial
+        # balance signal into a permanent gift exhaustion.
+        for diagnostic in (
+            "HTTP 429 5-hour window gift credits exhausted",
+            "HTTP 429 shared gift credits exhausted",
+            "HTTP 429 queue: your gift credits exhausted",
+            "HTTP 429 Too Many Requests: gift credits quota exhausted per minute",
+            "HTTP 429 共享赠额耗尽",
+            "HTTP 429 今日赠额额度耗尽",
+            "HTTP 429 Your gift balance is 0.5 credits",
+            "HTTP 429 request quota exhausted (gift credits still available)",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gift.explicit_balance_exhaustion(diagnostic))
+
+    def test_http_429_exhaustion_must_attach_to_gift_balance(self):
+        # The exhaustion word must sit in a gift-bearing clause, and a full
+        # zero value must be a standalone zero, not a trailing decimal digit.
+        for diagnostic in (
+            "HTTP 429 request quota exhausted; your gift credit balance is 100",
+            "HTTP 429 your gift credits have 10.0 left",
+            "HTTP 429 Gift credits: 1.0 remaining",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gift.explicit_balance_exhaustion(diagnostic))
+        self.assertTrue(gift.explicit_balance_exhaustion(
+            "HTTP 429 gift credit balance is 0.00"))
+
+    def test_clause_boundaries_and_sentence_periods(self):
+        # Each clause must carry its own gift source and exhaustion; a sentence
+        # period must not block a valid trailing zero.
+        for diagnostic in (
+            "HTTP 429 Request quota exhausted. Your gift balance is 100.",
+            "HTTP 429 当前请求额度耗尽。赠额余额为100",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gift.explicit_balance_exhaustion(diagnostic))
+        for diagnostic in (
+            "HTTP 429 Your gift balance is 0.",
+            "HTTP 429 Your gift balance is 0.00.",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertTrue(gift.explicit_balance_exhaustion(diagnostic))
+
+    def test_http_429_with_shared_or_window_limits_stays_ignored(self):
+        # A shared or per-window limit is not an account gift exhaustion, even
+        # when an HTTP 429 status code is present.
+        for diagnostic in (
+            "HTTP 429 organization gift credits exhausted",
+            "HTTP 429 five hour window gift credits exhausted",
+            "HTTP 429 workspace gift credits exhausted",
+            "HTTP 429 rate limit, gift credits exhausted",
+            "HTTP 429 five-hour window, 赠额耗尽",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gift.explicit_balance_exhaustion(diagnostic))
+
+    def test_bare_429_and_non_gift_signals_stay_ignored(self):
+        for diagnostic in (
+            "HTTP 429",
+            "HTTP 429 Too many requests",
+            "HTTP 429 quota exhausted",
+            "HTTP 429 Plan Credits Used 0/0",
+            "HTTP 429 recharge gift credits exhausted",
+            "HTTP 429 gift credits are not exhausted",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(gift.explicit_balance_exhaustion(diagnostic))
+
+    def test_http_429_exhaustion_keeps_stamp_attribution(self):
+        # The stamp captured at call start decides attribution; only that slot
+        # is marked, and the reason code is still the only persisted detail.
+        gift.observe("HTTP 429 your gift credit balance is exhausted", "probe", self.SLOTS[0])
+        self.assertEqual(gift.status()["exhaustedSlots"], 1)
+        row = json.loads((gift.state_dir() / gift.STATE_NAME).read_text())
+        marked = [s for s in row["slots"] if s.get("exhausted")]
+        self.assertEqual(len(marked), 1)
+        self.assertEqual(marked[0]["fingerprint"], self.SLOTS[0])
+        self.assertEqual(marked[0]["reason"], "gift-balance-exhausted")
 
 
 if __name__ == "__main__":

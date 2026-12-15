@@ -75,5 +75,35 @@ class SkillEntryContract(unittest.TestCase):
         self.assertTrue(blocked, rules)
 
 
+class VisualCriteriaContract(unittest.TestCase):
+    """Guard the visual criteria: approved truncation vs unexpected truncation."""
+
+    def setUp(self):
+        self.visual = (ROOT / 'references/visual.md').read_text(encoding='utf-8')
+
+    def section(self, number):
+        for part in re.split(r'^## ', self.visual, flags=re.M):
+            if part.startswith(number):
+                return part
+        return ''
+
+    def test_fail_criteria_are_qualified_by_approved_design(self):
+        section = self.section('3.')
+        for word in ('需求', '批准', '允许'):
+            self.assertIn(word, section)
+
+    def test_approved_ellipsis_example_passes(self):
+        self.assertRegex(self.visual, r'省略号[^\n]*PASS|PASS[^\n]*省略号')
+
+    def test_unexpected_truncation_example_fails(self):
+        self.assertRegex(self.visual, r'(截断|裁)[^\n]*(FAIL|失败)')
+        self.assertRegex(self.visual, r'(丢失|看不到|不可见)')
+
+    def test_expected_behaviours_stay_out_of_the_defect_list(self):
+        section = self.section('2.')
+        for word in ('滚动', '禁用', '省略号'):
+            self.assertIn(word, section)
+
+
 if __name__ == '__main__':
     unittest.main()
