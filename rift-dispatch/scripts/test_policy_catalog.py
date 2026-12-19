@@ -1,4 +1,5 @@
 import copy
+import functools
 import json
 import os
 from contextlib import redirect_stdout
@@ -11,6 +12,15 @@ from unittest.mock import patch
 
 import dispatch_control as ctl
 import workflow_route as routing
+from _legacy_fixture import legacy_fixture
+
+
+def with_legacy(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with legacy_fixture():
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 WB = {"rule": "wb-free-pool-only", "allow": {"upstreams": ["codex", "claude"], "freePool": True},
       "fallback": {"upstream": "codex"}}
@@ -38,6 +48,7 @@ class PolicyCatalogTests(unittest.TestCase):
                                     lambda agent, mid: {"eligible": True, "model": mid})
                 self.assertEqual((out["provider"], out["tier"]), ("codebuddy-local/" + FREE, 0))
 
+    @with_legacy
     def test_strict_free_fails_then_gift_path_selects_gfmodel(self):
         calls = []
         def free(agent, mid):
@@ -55,6 +66,7 @@ class PolicyCatalogTests(unittest.TestCase):
                              ("qoderclicn/gfmodel", "gift"))
             self.assertEqual(calls, [("gift", "gfmodel")])
 
+    @with_legacy
     def test_gift_retirement_blocks_explicit_and_stops_probes(self):
         with patch.object(routing, "json_command", side_effect=inventory(
                 WB, {"qoderclicn": ["gfmodel"]})), \
@@ -72,6 +84,7 @@ class PolicyCatalogTests(unittest.TestCase):
                 self.assertFalse(ctl.pool("qoder-cn", requested)["eligible"])
             answer.assert_not_called()
 
+    @with_legacy
     def test_gift_probe_requires_identity_but_accepts_positive_credits(self):
         live = [{"modelId": "gfmodel", "name": "GLM-5.3-Flash", "description": "0.10x Credit"}]
         for actual, allowed in [(None, False), ("unknown", False), ("GLM-5.3-Flash", True)]:
@@ -144,13 +157,22 @@ class PolicyCatalogTests(unittest.TestCase):
 
     def test_session_default_is_a_cli_model_on_same_provider(self):
         from dispatch_catalog import CATALOG, Catalog
-        name = CATALOG.providers["qoderclicn"]["sessionDefault"]
-        self.assertEqual(CATALOG.models[name]["provider"], "qoderclicn")
+        data = copy.deepcopy(CATALOG.data)
+        data["providers"]["qoder-test"] = {
+            "billing": "gift", "hosts": [], "aliases": [], "modes": [],
+            "probe": {"agent": "qoder-cn", "cli": "qoderclicn", "adapter": "qoder-acp"},
+            "sessionDefault": "qoder-test-model",
+        }
+        data["models"]["qoder-test-model"] = {
+            "provider": "qoder-test", "id": "gfmodel", "usage": "gift",
+            "creditSource": "gift", "cliName": "GLM-5.3-Flash",
+        }
+        self.assertEqual(Catalog(data).models["qoder-test-model"]["provider"], "qoder-test")
         for ref in ("missing", CATALOG.free[0]):
-            data = copy.deepcopy(CATALOG.data)
-            data["providers"]["qoderclicn"]["sessionDefault"] = ref
+            bad = copy.deepcopy(data)
+            bad["providers"]["qoder-test"]["sessionDefault"] = ref
             with self.assertRaises(ValueError):
-                Catalog(data)
+                Catalog(bad)
 
     def test_formal_cli_records_a_private_auditable_decision(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
@@ -168,6 +190,7 @@ class PolicyCatalogTests(unittest.TestCase):
             self.assertNotIn("sensitive-dir", json.dumps(row))
             self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
 
+    @with_legacy
     def test_gift_decision_is_recorded_on_the_real_entry_point(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_STATE_HOME": tmp}), \
                 patch.object(routing, "json_command", side_effect=inventory(
@@ -404,31 +427,18 @@ class PolicyCatalogTests(unittest.TestCase):
         self.assertIsNone(catalog.find("new-model:free"))
         self.assertIsNone(catalog.find("acme/new-model:free"))
 
-    def test_gift_pool_has_five_ordered_qoder_models_and_keeps_default(self):
+    def test_qoder_gift_provider_is_retired(self):
         from dispatch_catalog import CATALOG
-        expected = [
-            ("qoder-glm", "gfmodel", "GLM-5.3-Flash"),
-            ("qoder-deepseek", "dfmodel", "DeepSeek-Flash"),
-            ("qoder-minimax", "mmodel", "MiniMax-M3.1-Flash"),
-            ("qoder-flash", "qfmodel", "Qwen3.8-Flash"),
-            ("qoder-mimo", "xmodel", "MiMo-V2.6-Pro"),
-        ]
-        self.assertEqual(CATALOG.gift, [row[0] for row in expected])
-        for key, model_id, cli_name in expected:
-            row = CATALOG.models[key]
-            self.assertEqual((row["provider"], row["id"], row["cliName"]),
-                             ("qoderclicn", model_id, cli_name))
-            self.assertEqual(row["usage"], "gift")
-            self.assertEqual(row["creditSource"], "gift")
-        self.assertEqual(CATALOG.providers["qoderclicn"]["sessionDefault"], "qoder-glm")
-        self.assertNotIn("qoder-max", CATALOG.gift)
+        self.assertEqual(CATALOG.gift, [])
+        self.assertNotIn("qoderclicn", CATALOG.providers)
+        self.assertFalse([key for key in CATALOG.models if key.startswith("qoder-")])
 
     def test_plan_candidates_are_explicit_ordered_and_do_not_change_defaults(self):
         from dispatch_catalog import CATALOG
-        expected = ["step-router", "step-fast", "step-deep", "minimax-fast",
+        expected = ["step-fast", "step-deep", "minimax-fast",
                     "minimax-deepseek", "minimax-m4"]
         self.assertEqual(CATALOG.plan_keys, expected)
-        self.assertEqual(CATALOG.legacy_plan_key, "step-router")
+        self.assertIsNone(CATALOG.legacy_plan_key)
         self.assertEqual(CATALOG.models["minimax-deepseek"]["id"],
                          "m:minimax:DeepSeek-Flash:v:thinking")
         self.assertEqual(CATALOG.models["minimax-m4"]["id"],
@@ -452,7 +462,6 @@ class PolicyCatalogTests(unittest.TestCase):
             "duplicate": ("append", "step-fast"),
             "wildcard": ("append", "step-*"),
             "free": ("append", "buddy-free"),
-            "gift": ("append", "qoder-glm"),
             "upstream": ("append", "codex-read"),
             "paid-api": ("append", "buddy-fast"),
             "paid-api-optional": ("append", "minimax-deepseek"),
@@ -481,16 +490,13 @@ class PolicyCatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Catalog(data)
 
-    def test_retired_legacy_model_can_be_explicitly_disabled_without_fallback(self):
+    def test_retired_legacy_router_is_removed_without_fallback(self):
         from dispatch_catalog import CATALOG, Catalog
-        data = copy.deepcopy(CATALOG.data)
-        data["legacy_plan_key"] = None
-        data["plan_keys"].remove("step-router")
-        del data["models"]["step-router"]
-        del data["personalOptional"]["step-router"]
-        catalog = Catalog(data)
+        catalog = Catalog(copy.deepcopy(CATALOG.data))
         self.assertIsNone(catalog.legacy_plan_key)
         self.assertNotIn("step-router", catalog.plan_keys)
+        self.assertNotIn("step-router", catalog.models)
+        self.assertNotIn("step-router", catalog.data["personalOptional"])
         self.assertIsNone(catalog.find("step-router"))
         self.assertEqual(catalog.plan_keys, ["step-fast", "step-deep", "minimax-fast",
                                              "minimax-deepseek", "minimax-m4"])
@@ -518,7 +524,7 @@ class PolicyCatalogTests(unittest.TestCase):
         self.assertEqual(catalog.plan_keys[-1], "new-plan-model")
         self.assertEqual(catalog.spec("new-plan-model"), "pi/stepfun/new-model")
         self.assertNotIn("new-plan-model", catalog.data["personalTiers"]["2"])
-        self.assertEqual(catalog.legacy_plan_key, "step-router")
+        self.assertIsNone(catalog.legacy_plan_key)
 
     def test_native_plan_prefix_and_additional_variable_models(self):
         from dispatch_catalog import CATALOG, Catalog
@@ -528,7 +534,7 @@ class PolicyCatalogTests(unittest.TestCase):
         data["personalOptional"]["router-next"] = 2
         data["plan_keys"].append("router-next")
         catalog = Catalog(data)
-        self.assertEqual(catalog.legacy_plan_key, "step-router")
+        self.assertIsNone(catalog.legacy_plan_key)
         self.assertIn("router-next", catalog.plan_keys)
         for value in ("minimax/wrong-prefix", "m:minimax-other:wrong"):
             with self.subTest(value=value):
@@ -548,9 +554,9 @@ class PolicyCatalogTests(unittest.TestCase):
             with redirect_stdout(output):
                 self.assertEqual(ctl.main(), 0)
         listing = json.loads(output.getvalue())
-        self.assertEqual(listing["plan_keys"], ["step-router", "step-fast", "step-deep",
+        self.assertEqual(listing["plan_keys"], ["step-fast", "step-deep",
                                                 "minimax-fast", "minimax-deepseek", "minimax-m4"])
-        self.assertEqual(listing["legacy_plan_key"], "step-router")
+        self.assertIsNone(listing["legacy_plan_key"])
 
     def test_catalog_rejects_invalid_opencode_metadata(self):
         from dispatch_catalog import CATALOG, Catalog

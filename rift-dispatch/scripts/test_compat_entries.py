@@ -26,7 +26,7 @@ class CompatibilityTests(unittest.TestCase):
             "HOME": str(self.root), "PATH": f"{self.bin}:/usr/bin:/bin",
             "XDG_STATE_HOME": str(self.root), "TMPDIR": str(self.root), "CALLS": str(self.calls),
         }
-        for name in ("paseo", "pi", "qoderclicn", "codebuddy", "codex", "rsw", "node"):
+        for name in ("paseo", "pi", "codebuddy", "codex", "rsw", "node"):
             cmd = self.bin / name
             cmd.write_text('#!/bin/sh\necho "${0##*/}" >> "$CALLS"\nexit 1\n')
             cmd.chmod(0o755)

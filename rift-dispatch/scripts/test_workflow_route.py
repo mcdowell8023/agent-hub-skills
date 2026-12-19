@@ -8,6 +8,19 @@ import json
 from unittest.mock import patch
 from workflow_route import route
 from workflow_route import resolve, child_state, no_workspace_policy
+from _legacy_fixture import legacy_fixture
+
+_legacy_cm = None
+
+
+def setUpModule():
+    global _legacy_cm
+    _legacy_cm = legacy_fixture()
+    _legacy_cm.__enter__()
+
+
+def tearDownModule():
+    _legacy_cm.__exit__(None, None, None)
 
 WB = {"rule":"wb-free-pool-only","allow":{"upstreams":["codex","claude"],"freePool":True},
       "fallback":{"upstream":"codex","model":"gpt-6.1-terra","thinking":"medium"}}

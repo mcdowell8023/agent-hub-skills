@@ -12,6 +12,19 @@ import dispatch_control as ctl
 from dispatch_probes import decode_answer, ProbeFailure
 import gift_credits
 import quota_recovery
+from _legacy_fixture import legacy_fixture
+
+_legacy_cm = None
+
+
+def setUpModule():
+    global _legacy_cm
+    _legacy_cm = legacy_fixture()
+    _legacy_cm.__enter__()
+
+
+def tearDownModule():
+    _legacy_cm.__exit__(None, None, None)
 
 
 class DispatchTests(unittest.TestCase):

@@ -2,6 +2,13 @@
 
 > 现行行为以 `model-catalog.json`、脚本和 [选模与维护](model-routing.md) 为准。以下条目是历史记录，旧型号、旧顺序和旧授权口径不覆盖现行实现。
 
+## 2026-12-19｜下线 Qoder CLI 与 Step Router V1
+
+- 两台机器卸载 Qoder CLI，补丁移除机器目录的 `qoderclicn` provider、六个 Qoder 赠额模型，`giftPool` 置空；显式选旧赠额型号返回 `unknown-model`，路由不再进入赠额路径。Paseo 不再注册 qoderclicn provider，rsw 不再保留 qoder-cn 槽，skill 安装目标清单移除 Qoder 系列目录。
+- 赠额路径的休眠代码与测试保留；相关离线测试用 `scripts/_legacy_fixture.py` 显式注入旧目录条目，现行目录与文档以 `model-catalog.json` 为准。
+- Step Router V1 下线：目录移除 `step-router`，`plan_keys` 与 `personalOptional` 删除该键，`legacy_plan_key` 显式设为 `null`；旧 `step-plan-grant` 与已存 v1 授权随之失效。个人套餐改用其他目录候选。
+- 验证：`catalog-check --list` valid、全量单测 356 项通过、`consistency-check.py` rc=0。
+
 ## 2026-12-15｜OpenCode 自动准入、五型号赠额与个人套餐目录授权
 
 - 调度次序统一为严格零计费免费池、已授权 Qoder 非现金赠额、已授权个人套餐、付费兜底。`--pool free` 只走严格免费；`--pool paid` 跳过赠额和个人套餐，但仍先试严格免费。

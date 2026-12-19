@@ -30,7 +30,10 @@ MODELS = {
 class PoolRouteTests(unittest.TestCase):
     def setUp(self):
         self.catalog_patch = patch.multiple(
-            CATALOG, free=["pool-a", "pool-b"], gift=["gift-a", "gift-b"])
+            CATALOG, free=["pool-a", "pool-b"], gift=["gift-a", "gift-b"],
+            plan_keys=["step-router", *CATALOG.plan_keys],
+            legacy_plan_key="step-router",
+            rank={**CATALOG.rank, "step-router": 1})
         self.catalog_patch.start()
         self.addCleanup(self.catalog_patch.stop)
         env = patch.dict(os.environ, {'PASEO_AGENT_ID': ''})

@@ -1,14 +1,13 @@
 {
   "version": 2,
   "plan_keys": [
-    "step-router",
     "step-fast",
     "step-deep",
     "minimax-fast",
     "minimax-deepseek",
     "minimax-m4"
   ],
-  "legacy_plan_key": "step-router",
+  "legacy_plan_key": null,
   "providers": {
     "codebuddy-code": {
       "billing": "personal",
@@ -40,27 +39,6 @@
         "cli": "codebuddy",
         "adapter": "codebuddy"
       }
-    },
-    "qoderclicn": {
-      "billing": "gift",
-      "hosts": [],
-      "aliases": [],
-      "modes": [
-        [
-          "Bypass Permissions",
-          "yolo"
-        ],
-        [
-          "Default",
-          "default"
-        ]
-      ],
-      "probe": {
-        "agent": "qoder-cn",
-        "cli": "qoderclicn",
-        "adapter": "qoder-acp"
-      },
-      "sessionDefault": "qoder-glm"
     },
     "opencode": {
       "billing": "free",
@@ -164,34 +142,6 @@
         "algorithm",
         "complex"
       ]
-    },
-    "qoder-glm": {
-      "provider": "qoderclicn",
-      "id": "gfmodel",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "GLM-5.3-Flash"
-    },
-    "qoder-deepseek": {
-      "provider": "qoderclicn",
-      "id": "dfmodel",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "DeepSeek-Flash"
-    },
-    "qoder-minimax": {
-      "provider": "qoderclicn",
-      "id": "mmodel",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "MiniMax-M3.1-Flash"
-    },
-    "qoder-mimo": {
-      "provider": "qoderclicn",
-      "id": "xmodel",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "MiMo-V2.6-Pro"
     },
     "opencode-muse-ember": {
       "provider": "opencode",
@@ -337,20 +287,6 @@
         "complex"
       ]
     },
-    "qoder-max": {
-      "provider": "qoderclicn",
-      "id": "qmodel_38max",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "Qwen3.8-Max"
-    },
-    "qoder-flash": {
-      "provider": "qoderclicn",
-      "id": "qfmodel",
-      "usage": "gift",
-      "creditSource": "gift",
-      "cliName": "Qwen3.8-Flash"
-    },
     "minimax-fast": {
       "provider": "minimax-code",
       "id": "m:minimax:MiniMax-M3.1-Flash:v:thinking",
@@ -390,12 +326,6 @@
       "provider": "pi",
       "id": "stepfun/step-5",
       "usage": "personal"
-    },
-    "step-router": {
-      "provider": "pi",
-      "id": "stepfun/step-router-v1",
-      "usage": "personal",
-      "variableModel": true
     },
     "codex-read": {
       "provider": "codex",
@@ -452,13 +382,7 @@
     "openrouter-lightning",
     "openrouter-super-vl"
   ],
-  "giftPool": [
-    "qoder-glm",
-    "qoder-deepseek",
-    "qoder-minimax",
-    "qoder-flash",
-    "qoder-mimo"
-  ],
+  "giftPool": [],
   "tasks": {
     "routine": {
       "workspaceModel": "codex-routine",
@@ -535,7 +459,6 @@
     ]
   },
   "personalOptional": {
-    "step-router": 1,
     "minimax-deepseek": 1,
     "minimax-m4": 3
   }
