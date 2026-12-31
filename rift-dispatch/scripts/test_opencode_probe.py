@@ -13,6 +13,7 @@ import opencode_probe
 
 
 BUILTIN = "opencode/hy4-flash-free"
+AMD = "amd-token-factory/DeepSeek-V4.1-Flash"
 LIGHTNING = "openrouter-verified/nvidia/nemotron-3.5-lightning:free"
 SUPER_VL = "openrouter-verified/nvidia/nemotron-3.5-super-vl:free"
 _DEFAULT_TEXT = object()
@@ -180,6 +181,32 @@ class OpenCodeProbeTests(unittest.TestCase):
         self.assertEqual(set(provider["models"]), {"acme/new-model:free"})
         self.assertEqual(provider["models"]["acme/new-model:free"], {
             "name": "Acme New Model Free", "limit": {"context": 12345, "output": 678}})
+
+    def test_custom_provider_config_comes_from_catalog_without_openrouter_key(self):
+        seen = {}
+
+        def inspect(argv, **kwargs):
+            seen["config"] = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+            seen["env"] = kwargs["env"]
+            source = Path(kwargs["cwd"]) / "check.txt"
+            nonce = source.read_text().strip()
+            return subprocess.CompletedProcess(argv, 0, receipt(nonce, source), "")
+
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)}, clear=True):
+            result, _ = self.invoke(AMD, side_effect=inspect)
+        self.assertTrue(result["eligible"])
+        self.assertEqual(result["model"], AMD)
+        config = seen["config"]
+        provider = config["providers"]["amd-token-factory"]
+        self.assertEqual(provider["package"], "aisdk:@ai-sdk/openai-compatible")
+        self.assertEqual(provider["settings"]["baseURL"], "http://127.0.0.1:8798/v1")
+        self.assertEqual(provider["settings"]["apiKey"], "amd-shim-local")
+        self.assertEqual(provider["models"], {"DeepSeek-V4.1-Flash": {
+            "name": "DeepSeek V4.1 Flash", "limit": {"context": 128000, "output": 65536}}})
+        self.assertEqual(config["enabled_providers"], ["amd-token-factory"])
+        self.assertEqual(config["share"], "disabled")
+        self.assertNotIn("OPENROUTER_API_KEY", seen["env"])
+        self.assertEqual(opencode_probe._group(AMD), "custom")
 
     def test_attempt_timeout_is_bounded_by_remaining_round_budget(self):
         def run(argv, **kwargs):

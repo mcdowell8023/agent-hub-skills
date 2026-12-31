@@ -568,6 +568,36 @@ class ThinkingAdaptationTests(unittest.TestCase):
         self.assertEqual(seen["trace"]["status"], "paid-fallback")
 
 
+class AmdCandidateTests(unittest.TestCase):
+    def command(self, policy):
+        def run(args):
+            if "--cwd" in args:
+                return policy
+            if "ls" in args:
+                return [{"provider": "opencode", "status": "available", "modes": "Build, Plan"}]
+            return [{"id": "amd-token-factory/DeepSeek-V4.1-Flash", "thinkingOptionIds": []}]
+        return run
+
+    def test_amd_models_are_registered_candidates_gated_by_public_input(self):
+        model = "amd-token-factory/DeepSeek-V4.1-Flash"
+        with patch("workflow_route.json_command", side_effect=self.command({"rule": None})):
+            blocked = route(["--cwd", "/tmp/example", "--task", "read", "--pool", "free",
+                             "--model", model], lambda *a: self.fail("probe before public input"))
+        self.assertEqual(blocked, {"action": "blocked", "reason": "public-input-required"})
+
+    def test_amd_probe_with_nonzero_cost_is_billing_unverified_not_unknown_model(self):
+        from workflow_route import route
+        calls = []
+        def probe(agent, mid):
+            calls.append((agent, mid))
+            return {"eligible": False, "reason": "opencode-billing-unverified"}
+        with patch("workflow_route.json_command", side_effect=self.command({"rule": None})):
+            result = route(["--cwd", "/tmp/example", "--task", "read", "--pool", "free",
+                            "--public-input", "--model", "amd-token-factory/DeepSeek-V4.1-Flash"], probe)
+        self.assertEqual(result.get("reason"), "no-eligible-free-model")
+        self.assertEqual(calls, [("opencode", "amd-token-factory/DeepSeek-V4.1-Flash")])
+
+
 class ReceiptMatchTests(unittest.TestCase):
     """A receipt only selects its own model: eligible is True and model matches."""
 

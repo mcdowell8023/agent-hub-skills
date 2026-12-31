@@ -51,6 +51,28 @@ class Catalog:
         self.families = {}
         self.by_name = {}
         self.by_id = {}
+        local_opencode = data.get("opencodeProviders", {})
+        require(isinstance(local_opencode, dict), "invalid opencodeProviders")
+        for name, entry in local_opencode.items():
+            require(isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", name),
+                    f"invalid opencode provider name: {name}")
+            require(name not in {"opencode", "openrouter-verified"},
+                    f"reserved opencode provider: {name}")
+            require(isinstance(entry, dict), f"invalid opencode provider config: {name}")
+            require(isinstance(entry.get("package"), str) and entry["package"].strip(),
+                    f"missing opencode provider package: {name}")
+            require("name" not in entry or (isinstance(entry["name"], str) and entry["name"].strip()),
+                    f"invalid opencode provider display name: {name}")
+            settings = entry.get("settings")
+            require(isinstance(settings, dict), f"missing opencode provider settings: {name}")
+            base_url = settings.get("baseURL")
+            parts = urlsplit(base_url) if isinstance(base_url, str) else None
+            require(parts and parts.scheme in {"http", "https"} and parts.hostname
+                    and not parts.username and not parts.password,
+                    f"invalid opencode provider baseURL: {name}")
+            require(isinstance(settings.get("apiKey"), str) and settings["apiKey"].strip(),
+                    f"missing opencode provider apiKey: {name}")
+        self.opencode_providers = local_opencode
         for provider, info in self.providers.items():
             require(info["billing"] in {"personal", "upstream", "free", "gift"}, f"invalid billing for {provider}")
             hosts = names(self.hosts(provider), "hosts")
@@ -102,7 +124,9 @@ class Catalog:
                 require(usage == "free" and key in self.free,
                         f"opencode model outside free pool: {key}")
                 require(model["id"] == "opencode/big-pickle" or OPENCODE_SELF_ID.fullmatch(model["id"])
-                        or OPENCODE_CURATED_ID.fullmatch(model["id"]),
+                        or OPENCODE_CURATED_ID.fullmatch(model["id"])
+                        or any(model["id"].startswith(name + "/") and len(model["id"]) > len(name) + 1
+                               for name in self.opencode_providers),
                         f"invalid opencode model id: {key}")
                 require("publicOnly" in model, f"explicit publicOnly required: {key}")
                 if not model["publicOnly"]:

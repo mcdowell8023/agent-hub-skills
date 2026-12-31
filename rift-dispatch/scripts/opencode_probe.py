@@ -25,6 +25,7 @@ PROBE_TIMEOUT = 45
 ROUND_BUDGET_SECONDS = 45
 BUILTIN_BUDGET_SECONDS = 30
 CURATED_BUDGET_SECONDS = 15
+CUSTOM_BUDGET_SECONDS = 45
 SUCCESS_TTL = 300
 FAILURE_TTL = 60
 SHARED_TTL = 300
@@ -78,12 +79,13 @@ def _config(model, source):
     row = _admitted(model)
     if row is None:
         raise ValueError("model is not admitted by the catalog")
-    builtin = model.startswith("opencode/")
+    prefix, _, relative = model.partition("/")
+    builtin = prefix == "opencode"
     read_rules = {"*": "deny", "check.txt": "allow", "./check.txt": "allow",
                   str(source): "allow"}
     config = {
         "permission": {"*": "deny", "read": read_rules},
-        "enabled_providers": ["opencode" if builtin else "openrouter-verified"],
+        "enabled_providers": [prefix],
         "share": "disabled",
         "mcp": {},
         "plugin": [],
@@ -91,20 +93,31 @@ def _config(model, source):
         "agent": {"opencode": {"mode": "primary", "tools": {"*": False, "read": True}}},
     }
     if not builtin:
-        relative = model.split("/", 1)[1]
         entry = {"name": row.get("name", relative)}
         if "limit" in row:
             entry["limit"] = dict(row["limit"])
-        config["providers"] = {
-            "openrouter-verified": {
-                "package": "@opencode/ai/providers/openai/chat",
-                "name": "OpenRouter Verified",
-                "env": ["OPENROUTER_API_KEY"],
-                "settings": {"baseURL": "https://openrouter.ai/api/v1"},
-                "body": {"provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0}}},
+        if prefix == "openrouter-verified":
+            config["providers"] = {
+                "openrouter-verified": {
+                    "package": "@opencode/ai/providers/openai/chat",
+                    "name": "OpenRouter Verified",
+                    "env": ["OPENROUTER_API_KEY"],
+                    "settings": {"baseURL": "https://openrouter.ai/api/v1"},
+                    "body": {"provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0}}},
+                    "models": {relative: entry},
+                }
+            }
+        else:
+            template = CATALOG.opencode_providers.get(prefix)
+            if template is None:
+                raise ValueError("model is not admitted by the catalog")
+            provider = {
+                "name": template.get("name", prefix),
+                "package": template["package"],
+                "settings": dict(template["settings"]),
                 "models": {relative: entry},
             }
-        }
+            config["providers"] = {prefix: provider}
     return config
 
 
@@ -121,7 +134,7 @@ def _environment(model, home, work, config):
         "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
         "OPENCODE_CONFIG_CONTENT": json.dumps(config, separators=(",", ":")),
     }
-    if not model.startswith("opencode/"):
+    if model.startswith("openrouter-verified/"):
         key = os.environ.get("OPENROUTER_API_KEY")
         if not key:
             return None
@@ -360,11 +373,17 @@ def _shared_remaining(root, now):
 
 
 def _group(model):
-    return "builtin" if model.startswith("opencode/") else "curated"
+    prefix = model.split("/", 1)[0] if isinstance(model, str) and "/" in model else ""
+    if prefix == "opencode":
+        return "builtin"
+    if prefix == "openrouter-verified":
+        return "curated"
+    return "custom"
 
 
 def _new_budget(now):
-    return {"windowStarted": now, "spent": {"builtin": 0.0, "curated": 0.0}, "reservations": {}}
+    return {"windowStarted": now, "spent": {"builtin": 0.0, "curated": 0.0, "custom": 0.0},
+            "reservations": {}}
 
 
 def _budget_state(root, now):
@@ -375,11 +394,11 @@ def _budget_state(root, now):
         reservations = state["reservations"]
         if (not isinstance(spent, dict) or not isinstance(reservations, dict)
                 or any(not isinstance(spent.get(group), (int, float)) or isinstance(spent.get(group), bool)
-                       or spent[group] < 0 for group in ("builtin", "curated"))
+                       or spent[group] < 0 for group in ("builtin", "curated", "custom"))
                 or now < started or now - started >= ROUND_BUDGET_SECONDS):
             return _new_budget(now)
         return {"windowStarted": started,
-                "spent": {"builtin": float(spent["builtin"]), "curated": float(spent["curated"])},
+                "spent": {group: float(spent[group]) for group in ("builtin", "curated", "custom")},
                 "reservations": reservations}
     except (KeyError, TypeError, ValueError, OverflowError):
         return _new_budget(now)
@@ -388,7 +407,8 @@ def _budget_state(root, now):
 def _reserve_budget(root, model):
     """Reserve the remaining shared round budget before any lock wait or I/O."""
     group = _group(model)
-    cap = BUILTIN_BUDGET_SECONDS if group == "builtin" else CURATED_BUDGET_SECONDS
+    cap = {"builtin": BUILTIN_BUDGET_SECONDS, "curated": CURATED_BUDGET_SECONDS,
+           "custom": CUSTOM_BUDGET_SECONDS}[group]
     token = secrets.token_hex(8)
     with _lock(root / "budget.lock", timeout=2):
         now = time.time()
@@ -448,7 +468,7 @@ def probe(model: str) -> dict:
     if row is None:
         return _result(model if isinstance(model, str) else "", False,
                        "opencode-model-not-admitted", FAILURE_TTL)
-    if not model.startswith("opencode/") and not os.environ.get("OPENROUTER_API_KEY"):
+    if model.startswith("openrouter-verified/") and not os.environ.get("OPENROUTER_API_KEY"):
         return _result(model, False, "opencode-auth-missing", FAILURE_TTL)
     try:
         binary = _binary()

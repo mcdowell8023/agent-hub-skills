@@ -2,6 +2,14 @@
 
 > 现行行为以 `model-catalog.json`、脚本和 [选模与维护](model-routing.md) 为准。以下条目是历史记录，旧型号、旧顺序和旧授权口径不覆盖现行实现。
 
+## 2026-12-31｜登记 AMD Token Factory 候选与 HY4 免费期延长
+
+- 目录新增 `opencodeProviders.amd-token-factory` 探活模板与两个候选 `amd-deepseek` / `amd-glm`（ID：`amd-token-factory/DeepSeek-V4.1-Flash`、`amd-token-factory/GLM-5.3-Flash`），追加到 `freePool` 末尾；显式 `--model` 可解析，不再返回 `unknown-model`。
+- 两候选标 `publicOnly: true`（AMD 官方请求内容滚动保留约两天），仅 `--public-input` 的独立公开/已脱敏任务可尝试，不用于 CRM 等业务资料。
+- 隔离探活支持目录声明的本地 OpenCode provider，AMD 配置指向本机 `127.0.0.1:8798` Key 轮换 shim（双机由 LaunchAgent / systemd --user 托管，429 自动切 Key）；新增 `custom` 探活预算组（45 秒）。
+- 实际计费未核实：OpenCode 按内置价目对两模型计出非零 step cost，探活按现行规则返回 `opencode-billing-unverified`，不会进入严格免费准入；登记为候选待核实。
+- `buddy-free`（CodeBuddy HY4 Flash）`freeUntil` 更新为 `2027-01-31`（用户 2026-12-31 告知）；免费准入仍以当次现场探活为准。
+
 ## 2026-12-19｜下线 Qoder CLI 与 Step Router V1
 
 - 两台机器卸载 Qoder CLI，补丁移除机器目录的 `qoderclicn` provider、六个 Qoder 赠额模型，`giftPool` 置空；显式选旧赠额型号返回 `unknown-model`，路由不再进入赠额路径。Paseo 不再注册 qoderclicn provider，rsw 不再保留 qoder-cn 槽，skill 安装目标清单移除 Qoder 系列目录。

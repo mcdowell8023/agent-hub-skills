@@ -81,6 +81,16 @@ Hub 当天另以免登录、无其他 provider 的隔离 OpenCode 会话抽测�
 
 OpenCode 自动探活使用隔离 HOME、配置和临时目录，禁用 MCP、插件、指令与额外工具，只允许读取合成 nonce 文件；必须实际调用 `read` 并逐字返回 nonce，所有 `step-finish` 明确零 cost。成功缓存 300 秒，普通失败 60 秒，超时或共享配额 300 秒；最近耗时记录最多 20 条，只含型号、耗时和完成标志，不含提示词。旧 `free-pool` 入口自己做一次 Paseo 目录校验，`route` 使用现场目录与缓存。
 
+### AMD Token Factory 候选
+
+2026-12-31 起目录登记两个位于 `freePool` 末尾的 OpenCode 子 provider 候选：`amd-deepseek` = `amd-token-factory/DeepSeek-V4.1-Flash`，`amd-glm` = `amd-token-factory/GLM-5.3-Flash`。它们经 Paseo 的 `opencode` host 暴露（目录 spec 形如 `opencode/amd-token-factory/DeepSeek-V4.1-Flash`），显式 `--model amd-token-factory/DeepSeek-V4.1-Flash` 可直接解析，不再返回 `unknown-model`。
+
+- **公开输入限制**：AMD 官方会记录请求内容并滚动保留约两天，两个候选均标 `publicOnly: true`；只有独立公开或已脱敏任务加 `--public-input` 才会尝试，不得把 CRM 等业务资料交给该通道。
+- **本地 Key 轮换**：探活 provider 模板在目录 `opencodeProviders.amd-token-factory`，`baseURL` 指向本机 `127.0.0.1:8798/v1` 的 `amd-token-shim`（Mac 为 LaunchAgent，Hub 为 systemd --user 服务；两把 Key 遇 429 按 `Retry-After` 自动切换）。真实 Key 只存在 `~/.config/amd-token-shim/keys.json`（0600），不进仓库和 skill。
+- **计费状态**：实际计费尚未核实。OpenCode 会按内置价目表给这两个模型计出非零 step cost，隔离探活在回读 nonce 通过后仍按零费用规则判为 `opencode-billing-unverified`；上游响应慢时 45 秒探活窗口也可能先以 `opencode-probe-timeout` 结束。两者都不会被选为严格免费候选，候选保留在目录中供后续核实与调度；自动派发只有显式 `--model` 或带 `--public-input` 时才会走到它们。
+
+CodeBuddy HY4 Flash（`buddy-free` / `hy4flash-free`）免费期已延长到 2027-01-31（用户 2026-12-31 告知），目录行标注 `freeUntil: 2027-01-31`；免费准入仍只看当次现场零费用回执，不凭日期放行。
+
 ## 公司目录与个人目录
 
 两种目录都先检查适配的免费候选。目录中的模型名和探活成功各自只证明一部分，免费资格还要有实际的零计费回执。只免费指令在候选耗尽后停止。个人目录的订阅顺序见目录；订阅计划与现金 API 分开。WB 正常兜底从任务取 Codex 型号。固定命令走脚本。给某个订阅或型号的许可只约束免费池之后的候选。

@@ -133,6 +133,16 @@
       "native": "claude"
     }
   },
+  "opencodeProviders": {
+    "amd-token-factory": {
+      "name": "AMD Token Factory (Radeon)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8798/v1",
+        "apiKey": "amd-shim-local"
+      }
+    }
+  },
   "models": {
     "buddy-free": {
       "provider": "codebuddy-code",
@@ -141,7 +151,8 @@
       "exceptTasks": [
         "algorithm",
         "complex"
-      ]
+      ],
+      "freeUntil": "2027-01-31"
     },
     "opencode-muse-ember": {
       "provider": "opencode",
@@ -287,6 +298,36 @@
         "complex"
       ]
     },
+    "amd-deepseek": {
+      "provider": "opencode",
+      "id": "amd-token-factory/DeepSeek-V4.1-Flash",
+      "usage": "free",
+      "publicOnly": true,
+      "name": "DeepSeek V4.1 Flash",
+      "limit": {
+        "context": 128000,
+        "output": 65536
+      },
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
+    "amd-glm": {
+      "provider": "opencode",
+      "id": "amd-token-factory/GLM-5.3-Flash",
+      "usage": "free",
+      "publicOnly": true,
+      "name": "GLM 5.3 Flash",
+      "limit": {
+        "context": 128000,
+        "output": 65536
+      },
+      "exceptTasks": [
+        "algorithm",
+        "complex"
+      ]
+    },
     "minimax-fast": {
       "provider": "minimax-code",
       "id": "m:minimax:MiniMax-M3.1-Flash:v:thinking",
@@ -380,7 +421,9 @@
     "opencode-lightning",
     "opencode-big-pickle",
     "openrouter-lightning",
-    "openrouter-super-vl"
+    "openrouter-super-vl",
+    "amd-deepseek",
+    "amd-glm"
   ],
   "giftPool": [],
   "tasks": {

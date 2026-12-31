@@ -340,6 +340,8 @@ class PolicyCatalogTests(unittest.TestCase):
             "opencode-big-pickle",
             "openrouter-lightning",
             "openrouter-super-vl",
+            "amd-deepseek",
+            "amd-glm",
         ]
         self.assertEqual(CATALOG.free, expected)
         provider = CATALOG.providers["opencode"]
@@ -353,6 +355,13 @@ class PolicyCatalogTests(unittest.TestCase):
             self.assertEqual(CATALOG.find(row["id"]), key)
             self.assertEqual(CATALOG.find(CATALOG.spec(key)), key)
             self.assertNotIn("/", key)
+        self.assertEqual(CATALOG.models["amd-deepseek"]["id"], "amd-token-factory/DeepSeek-V4.1-Flash")
+        self.assertEqual(CATALOG.models["amd-glm"]["id"], "amd-token-factory/GLM-5.3-Flash")
+        self.assertIs(CATALOG.models["amd-deepseek"]["publicOnly"], True)
+        self.assertIs(CATALOG.models["amd-glm"]["publicOnly"], True)
+        self.assertEqual(CATALOG.opencode_providers["amd-token-factory"]["settings"]["baseURL"],
+                         "http://127.0.0.1:8798/v1")
+        self.assertEqual(CATALOG.models["buddy-free"]["freeUntil"], "2027-01-31")
         for key in ("opencode-hy4", "opencode-deepseek"):
             self.assertFalse(CATALOG.models[key].get("publicOnly", False))
         for key in expected[1:]:
@@ -366,6 +375,29 @@ class PolicyCatalogTests(unittest.TestCase):
         self.assertEqual(CATALOG.spec("opencode-hy4"), "opencode/opencode/hy4-flash-free")
         self.assertEqual(CATALOG.spec("openrouter-lightning"),
                          "opencode/openrouter-verified/nvidia/nemotron-3.5-lightning:free")
+
+    def test_custom_opencode_provider_models_require_declared_prefix_and_metadata(self):
+        from dispatch_catalog import CATALOG, Catalog
+        data = copy.deepcopy(CATALOG.data)
+        data["models"]["amd-deepseek"]["id"] = "undeclared-provider/DeepSeek-V4.1-Flash"
+        with self.assertRaises(ValueError):
+            Catalog(data)
+        for bad in ("not-a-url", "", "ftp://example.test/v1"):
+            with self.subTest(baseURL=bad):
+                data = copy.deepcopy(CATALOG.data)
+                data["opencodeProviders"]["amd-token-factory"]["settings"]["baseURL"] = bad
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+        for name in ("opencode", "openrouter-verified", "Bad_Name"):
+            with self.subTest(provider=name):
+                data = copy.deepcopy(CATALOG.data)
+                data["opencodeProviders"][name] = copy.deepcopy(data["opencodeProviders"]["amd-token-factory"])
+                with self.assertRaises(ValueError):
+                    Catalog(data)
+        data = copy.deepcopy(CATALOG.data)
+        data["opencodeProviders"]["amd-token-factory"]["settings"] = {"baseURL": "http://127.0.0.1:8798/v1"}
+        with self.assertRaises(ValueError):
+            Catalog(data)
 
     def test_opencode_ids_use_strict_free_shapes_and_free_membership(self):
         from dispatch_catalog import CATALOG, Catalog
